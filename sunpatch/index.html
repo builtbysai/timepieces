@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sunpatch — Timepieces № 16</title>
+<!-- sunpatch-no16-sunlight -->
+<style>
+html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#0e0f13; touch-action:none; }
+body { display:flex; align-items:center; justify-content:center; }
+canvas { position:fixed; inset:0; display:block; }
+.corner { position:fixed; top:18px; left:20px; color:rgba(232,222,205,0.62);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.28em; pointer-events:none; user-select:none;
+  opacity:1; transition:opacity .6s ease; }
+.clock { position:fixed; left:0; right:0; bottom:max(20px, env(safe-area-inset-bottom));
+  text-align:center; color:rgba(232,222,205,0.92);
+  font:16px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.34em; pointer-events:none; user-select:none;
+  opacity:0; transition:opacity .6s ease; }
+.clock.show { opacity:1; }
+.clock small { display:block; margin-top:6px; font-size:11px;
+  letter-spacing:0.3em; color:rgba(232,222,205,0.55); }
+.hint { position:fixed; left:0; right:0; bottom:calc(max(20px, env(safe-area-inset-bottom)) + 34px);
+  text-align:center; color:rgba(232,222,205,0.4);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.22em; pointer-events:none; user-select:none;
+  transition:opacity 1.2s ease; }
+body.clean .corner, body.clean .clock, body.clean .hint { opacity:0 !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="corner">№ 16 &middot; SUNPATCH</div>
+<div class="hint" id="hint">tap for exact time</div>
+<div class="clock" id="clock"></div>
+<script>
+'use strict';
+// SUNPATCH — the day as a rectangle of sunlight moving across a
+// room. A window off-frame throws one bright patch of light onto
+// the wall and floor, and the patch itself is the clock:
+//   position  — the patch travels left to right through the day,
+//               climbing down the left wall at dawn, crossing the
+//               floor by noon, climbing the right wall at dusk;
+//   length    — long and raked when the sun is low, short and
+//               compact when it stands high at noon;
+//   colour    — deep amber at dawn, pale gold at noon, honey
+//               orange at dusk; cool silver-blue moonlight after
+//               dark, drifting the same path, much fainter.
+// Hour ticks are etched where the patch's centre passes each
+// hour — find the patch, find the nearest tick, read the time —
+// and a faint arc joins them, the line the light travels all day.
+// Dust motes drift in the light, and the light shimmers with
+// the seconds — a small flare on every new second. Tap cycles
+// the labels. ?hour=9.75 and ?time=09:45 both pin the time.
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const clockEl = document.getElementById('clock');
+const hintEl = document.getElementById('hint');
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+
+function pinnedTime() {
+  const q = new URLSearchParams(location.search);
+  const t = q.get('time');
+  if (t) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+    if (m) return { h: (+m[1]) % 24, m: +m[2], s: 0 };
+  }
+  const hf = parseFloat(q.get('hour'));
+  if (isFinite(hf)) {
+    let h = Math.floor(hf);
+    let m = Math.round((hf - h) * 60);
+    if (m === 60) { m = 0; h += 1; }
+    return { h: ((h % 24) + 24) % 24, m, s: 0 };
+  }
+  return null;
+}
+const pinned = pinnedTime();
+
+function nowParts() {
+  if (pinned) return pinned;
+  const d = new Date();
+  return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), ms: d.getMilliseconds() };
+}
+
+// --- helpers --------------------------------------------------
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function smooth(t) { return t * t * (3 - 2 * t); }
+// colour stops: [u, r, g, b]; lerps through the stops in order.
+function ramp(stops, u) {
+  if (u <= stops[0][0]) return stops[0].slice(1);
+  for (let i = 1; i < stops.length; i++) {
+    if (u <= stops[i][0]) {
+      const t = (u - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      return [
+        Math.round(lerp(stops[i - 1][1], stops[i][1], t)),
+        Math.round(lerp(stops[i - 1][2], stops[i][2], t)),
+        Math.round(lerp(stops[i - 1][3], stops[i][3], t))
+      ];
+    }
+  }
+  return stops[stops.length - 1].slice(1);
+}
+function css(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+
+// The patch's journey, as keyframe quads in fractions of W/H.
+// Corners: top-left, top-right, bottom-right, bottom-left.
+// 06:00 tall on the left wall — 09:00 long on the left floor —
+// 12:00 compact at centre — 15:00 long on the right floor —
+// 18:00 tall on the right wall.
+const KEYS = [
+  { u: 0.00, q: [0.055, 0.16, 0.235, 0.13, 0.255, 0.56, 0.075, 0.60] },
+  { u: 0.25, q: [0.085, 0.665, 0.335, 0.645, 0.435, 0.94, 0.155, 0.965] },
+  { u: 0.50, q: [0.395, 0.665, 0.585, 0.655, 0.625, 0.875, 0.415, 0.885] },
+  { u: 0.75, q: [0.565, 0.645, 0.815, 0.665, 0.845, 0.965, 0.565, 0.94] },
+  { u: 1.00, q: [0.765, 0.13, 0.945, 0.16, 0.925, 0.60, 0.745, 0.56] }
+];
+function quadAt(u) {
+  u = clamp(u, 0, 1);
+  if (u <= KEYS[0].u) return KEYS[0].q.slice();
+  for (let i = 1; i < KEYS.length; i++) {
+    if (u <= KEYS[i].u) {
+      const t = smooth((u - KEYS[i - 1].u) / (KEYS[i].u - KEYS[i - 1].u));
+      const out = [];
+      for (let k = 0; k < 8; k++) out.push(lerp(KEYS[i - 1].q[k], KEYS[i].q[k], t));
+      return out;
+    }
+  }
+  return KEYS[KEYS.length - 1].q.slice();
+}
+function quadPoint(q, a, b) {
+  // bilinear point inside the quad: a along top/bottom, b top->bottom
+  const tx = lerp(q[0], q[2], a), ty = lerp(q[1], q[3], a);
+  const bx = lerp(q[6], q[4], a), by = lerp(q[7], q[5], a);
+  return [lerp(tx, bx, b), lerp(ty, by, b)];
+}
+function quadCentre(q) {
+  return [(q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4];
+}
+function drawQuad(q, scale, cx, cy) {
+  ctx.beginPath();
+  for (let i = 0; i < 4; i++) {
+    const x = cx + (q[i * 2] * W - cx) * scale;
+    const y = cy + (q[i * 2 + 1] * H - cy) * scale;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+// Sun colour through the day: amber dawn, pale noon, orange dusk.
+const SUN = [
+  [0.00, 255, 158, 74],
+  [0.25, 255, 196, 110],
+  [0.50, 255, 236, 185],
+  [0.75, 255, 198, 112],
+  [1.00, 255, 150, 66]
+];
+const MOON = [186, 202, 232];
+// Room tones through the day (wall top, wall bottom, floor).
+const WALL_TOP = [
+  [0.00, 92, 74, 56], [0.25, 118, 102, 84], [0.50, 148, 136, 118],
+  [0.75, 122, 102, 80], [1.00, 88, 66, 50]
+];
+const WALL_BOT = [
+  [0.00, 68, 54, 40], [0.25, 88, 74, 58], [0.50, 116, 104, 86],
+  [0.75, 94, 76, 58], [1.00, 66, 48, 36]
+];
+const FLOOR = [
+  [0.00, 58, 46, 34], [0.25, 74, 60, 46], [0.50, 96, 84, 66],
+  [0.75, 78, 62, 46], [1.00, 56, 42, 32]
+];
+const NIGHT_WALL_TOP = [22, 25, 36], NIGHT_WALL_BOT = [15, 17, 26], NIGHT_FLOOR = [12, 14, 22];
+
+// Dust motes: fixed seeds, drifting slowly inside the patch.
+const MOTES = [];
+for (let i = 0; i < 26; i++) {
+  MOTES.push({
+    a: 0.08 + 0.84 * ((i * 0.377 + 0.11) % 1),
+    b: 0.08 + 0.84 * ((i * 0.613 + 0.29) % 1),
+    r: 0.8 + ((i * 0.731) % 1) * 1.6,
+    ph: i * 1.7
+  });
+}
+
+function draw(now) {
+  const { h, m, s } = nowParts();
+  const secs = h * 3600 + m * 60 + s;
+  const tSec = now / 1000;
+  const frac = pinned ? 0 : (nowParts().ms || 0) / 1000;
+  const horizon = H * 0.62;
+
+  // --- day / night --------------------------------------------
+  const isDay = h >= 6 && h < 18;
+  const u = isDay ? (h - 6 + m / 60 + s / 3600) / 12          // 0 dawn -> 1 dusk
+                  : (h >= 18 ? (h - 18 + m / 60 + s / 3600) / 12
+                             : (h + 6 + m / 60 + s / 3600) / 12); // moon path
+  const sunAlt = isDay ? Math.sin(Math.PI * u) : 0;            // 0 low, 1 noon
+  // Room light: bright at noon, dim at the edges of day, dark at night.
+  const ambient = isDay ? 0.55 + 0.45 * sunAlt : 0.17 + 0.05 * Math.sin(Math.PI * u);
+
+  // --- room ----------------------------------------------------
+  const wt = isDay ? ramp(WALL_TOP, u) : NIGHT_WALL_TOP;
+  const wb = isDay ? ramp(WALL_BOT, u) : NIGHT_WALL_BOT;
+  const fl = isDay ? ramp(FLOOR, u) : NIGHT_FLOOR;
+  // dim the room tones by the ambient level
+  function dim(c) {
+    return [Math.round(c[0] * ambient + 6), Math.round(c[1] * ambient + 6), Math.round(c[2] * ambient + 6)];
+  }
+  const wtD = dim(wt), wbD = dim(wb), flD = dim(fl);
+
+  const wg = ctx.createLinearGradient(0, 0, 0, horizon);
+  wg.addColorStop(0, css(wtD, 1));
+  wg.addColorStop(1, css(wbD, 1));
+  ctx.fillStyle = wg;
+  ctx.fillRect(0, 0, W, horizon + 1);
+
+  const fg = ctx.createLinearGradient(0, horizon, 0, H);
+  fg.addColorStop(0, css(flD, 1));
+  fg.addColorStop(1, css([Math.round(flD[0] * 0.72), Math.round(flD[1] * 0.72), Math.round(flD[2] * 0.72)], 1));
+  ctx.fillStyle = fg;
+  ctx.fillRect(0, horizon, W, H - horizon);
+
+  // floorboards: lines widening toward the viewer, seams to a vanishing point
+  ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+  ctx.lineWidth = 1;
+  [0.10, 0.26, 0.48, 0.76].forEach(function (d) {
+    const y = horizon + (H - horizon) * d;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  });
+  ctx.strokeStyle = 'rgba(0,0,0,0.10)';
+  [[0.22, 0.30], [0.78, 0.70]].forEach(function (pair) {
+    ctx.beginPath();
+    ctx.moveTo(W * pair[0], horizon);
+    ctx.lineTo(W * pair[1], H);
+    ctx.stroke();
+  });
+  // baseboard
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.fillRect(0, horizon - 1, W, 2);
+
+  // --- the patch's track ----------------------------------------
+  // A faint arc through every hour's patch centre, drawn under
+  // the light: the patch rides this line all day, and the ticks
+  // on it are the hours.
+  ctx.strokeStyle = 'rgba(232,222,205,0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= 48; i++) {
+    const c = quadCentre(quadAt(i / 48));
+    if (i === 0) ctx.moveTo(c[0] * W, c[1] * H);
+    else ctx.lineTo(c[0] * W, c[1] * H);
+  }
+  ctx.stroke();
+
+  // --- the patch -----------------------------------------------
+  const q = quadAt(u);
+  const cen = quadCentre(q);
+  const cx = cen[0] * W, cy = cen[1] * H;
+  const col = isDay ? ramp(SUN, u) : MOON;
+  // shimmer: a small flare on every new second, decaying across it
+  const flare = pinned ? 0.02 : Math.exp(-frac * 3.5) * 0.06;
+  const breathe = 1 + 0.02 * Math.sin(tSec * 0.9);
+  const coreA = isDay ? 0.88 : 0.34;
+  const glowA = isDay ? 0.18 : 0.07;
+
+  // halo
+  const glowR = Math.min(W, H) * 0.5;
+  const hg = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
+  hg.addColorStop(0, css(col, glowA + flare * 0.5));
+  hg.addColorStop(1, css(col, 0));
+  ctx.fillStyle = hg;
+  ctx.fillRect(cx - glowR, cy - glowR, glowR * 2, glowR * 2);
+
+  // soft outer edge: the same quad, blurred, then the sharp core
+  ctx.save();
+  ctx.filter = 'blur(' + Math.max(6, Math.min(W, H) * 0.018) + 'px)';
+  ctx.fillStyle = css(col, (isDay ? 0.5 : 0.2) * breathe);
+  drawQuad(q, 1.06, cx, cy);
+  ctx.fill();
+  ctx.restore();
+  const cg = ctx.createLinearGradient(0, q[1] * H, 0, q[5] * H);
+  cg.addColorStop(0, css(col, coreA + flare));
+  cg.addColorStop(1, css(col, (coreA + flare) * 0.82));
+  ctx.fillStyle = cg;
+  drawQuad(q, 1.0, cx, cy);
+  ctx.fill();
+  // hot heart: brightest near the top of the patch, where the light is freshest
+  const heart = quadPoint(q, 0.5, 0.22);
+  const hr = Math.min(W, H) * 0.13;
+  const hg2 = ctx.createRadialGradient(heart[0] * W, heart[1] * H, 0, heart[0] * W, heart[1] * H, hr);
+  hg2.addColorStop(0, css(isDay ? [255, 250, 225] : [225, 232, 250], (isDay ? 0.35 : 0.16) + flare));
+  hg2.addColorStop(1, css(col, 0));
+  ctx.fillStyle = hg2;
+  ctx.fillRect(heart[0] * W - hr, heart[1] * H - hr, hr * 2, hr * 2);
+
+  // window mullions: the frame's shadow across the patch, kept
+  // inside the patch — no stubs past its edges
+  ctx.strokeStyle = isDay ? 'rgba(40,26,14,0.13)' : 'rgba(10,12,20,0.20)';
+  ctx.lineWidth = Math.max(2, Math.min(W, H) * 0.006);
+  [0.38, 0.66].forEach(function (a) {
+    const p1 = quadPoint(q, a, 0), p2 = quadPoint(q, a, 1);
+    ctx.beginPath();
+    ctx.moveTo(p1[0] * W, p1[1] * H);
+    ctx.lineTo(p2[0] * W, p2[1] * H);
+    ctx.stroke();
+  });
+  const m1 = quadPoint(q, 0, 0.52), m2 = quadPoint(q, 1, 0.52);
+  ctx.beginPath();
+  ctx.moveTo(m1[0] * W, m1[1] * H);
+  ctx.lineTo(m2[0] * W, m2[1] * H);
+  ctx.stroke();
+
+  // --- dust motes in the light ----------------------------------
+  ctx.fillStyle = css(isDay ? [255, 244, 214] : [210, 220, 245], isDay ? 0.5 : 0.28);
+  MOTES.forEach(function (mt) {
+    const da = mt.a + Math.sin(tSec * 0.12 + mt.ph) * 0.02;
+    const db = mt.b + Math.cos(tSec * 0.09 + mt.ph * 1.3) * 0.03;
+    const p = quadPoint(q, da, db);
+    const tw = 0.55 + 0.45 * Math.sin(tSec * 0.7 + mt.ph * 2.1);
+    ctx.globalAlpha = tw * (isDay ? 0.55 : 0.3);
+    ctx.beginPath();
+    ctx.arc(p[0] * W, p[1] * H, mt.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  // --- hour ticks on the track ----------------------------------
+  // The tick for hour k sits where the patch's centre is at k:00.
+  // Ticks run across the track (perpendicular to its direction);
+  // numerals carry a dark outline so they read on the bright
+  // patch and on the dark floor alike.
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = Math.round(Math.min(W, H) * 0.021) + 'px Georgia, serif';
+  for (let k = 6; k <= 18; k++) {
+    const uk = (k - 6) / 12;
+    const c0 = quadCentre(quadAt(Math.max(0, uk - 0.02)));
+    const c1 = quadCentre(quadAt(Math.min(1, uk + 0.02)));
+    const tx = ((c0[0] + c1[0]) / 2) * W, ty = ((c0[1] + c1[1]) / 2) * H;
+    // tangent along the track, tick across it
+    let dx = (c1[0] - c0[0]) * W, dy = (c1[1] - c0[1]) * H;
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len; dy /= len;
+    const nx = -dy, ny = dx;
+    const major = k % 3 === 0;
+    const half = major ? 9 : 6;
+    ctx.strokeStyle = 'rgba(232,222,205,' + (major ? 0.6 : 0.38) + ')';
+    ctx.lineWidth = major ? 1.6 : 1;
+    ctx.beginPath();
+    ctx.moveTo(tx - nx * half, ty - ny * half);
+    ctx.lineTo(tx + nx * half, ty + ny * half);
+    ctx.stroke();
+    if (major) {
+      const lx = tx, ly = ty + 26;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(18,12,8,0.65)';
+      ctx.strokeText(String(k), lx, ly);
+      ctx.fillStyle = 'rgba(232,222,205,0.8)';
+      ctx.fillText(String(k), lx, ly);
+    }
+  }
+
+  // vignette
+  const vg = ctx.createRadialGradient(W / 2, H * 0.5, Math.min(W, H) * 0.42,
+                                      W / 2, H * 0.5, Math.max(W, H) * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.26)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- readout --------------------------------------------------
+  const hh = String(h).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  let phase, until;
+  if (isDay) {
+    phase = u < 0.2 ? 'EARLY LIGHT' : u < 0.45 ? 'MORNING' : u < 0.7 ? 'AFTERNOON' : 'EVENING LIGHT';
+    const leftMin = Math.round((18 * 60) - (h * 60 + m));
+    until = 'SUNSET IN ' + Math.floor(leftMin / 60) + 'H ' + String(leftMin % 60).padStart(2, '0') + 'M';
+  } else {
+    phase = 'MOONLIGHT';
+    const toSunrise = ((6 * 60) - (h * 60 + m) + 1440) % 1440;
+    until = 'SUNRISE IN ' + Math.floor(toSunrise / 60) + 'H ' + String(toSunrise % 60).padStart(2, '0') + 'M';
+  }
+  const where = isDay
+    ? (u < 0.12 ? 'PATCH ON THE LEFT WALL' : u > 0.88 ? 'PATCH ON THE RIGHT WALL' : 'PATCH ON THE FLOOR')
+    : 'PATCH IN MOONLIGHT';
+  clockEl.innerHTML = hh + ':' + mm + ':' + ss +
+    '<small>' + phase + ' · ' + where + '<br>' + until + '</small>';
+}
+
+// Tap cycles: corner only -> corner + readout -> clean -> corner only.
+let mode = 0;
+let hintHidden = false;
+function hideHint() {
+  if (!hintHidden) { hintHidden = true; hintEl.style.opacity = '0'; }
+}
+setTimeout(hideHint, 6000);
+
+document.addEventListener('pointerdown', () => {
+  mode = (mode + 1) % 3;
+  clockEl.classList.toggle('show', mode === 1);
+  document.body.classList.toggle('clean', mode === 2);
+  hideHint();
+});
+
+function frame(now) {
+  draw(now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

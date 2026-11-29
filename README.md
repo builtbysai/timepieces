@@ -23,5 +23,6 @@ Live: https://builtbysai.com/timepieces/
 - **QLOCKTWO** (`qlocktwo/`) — the time in words on a letter grid, after the real QLOCKTWO: only the letters spelling the time light up, in 5-minute steps, with four corner dots for the extra minutes.
 - **Candle** (`candle/`) — the day as a taper candle, after the historical candle clocks: the remaining height is the time left in the day, hour marks etched on the wax, the flame flickers with the seconds, and the wax pool grows as the day passes; a fresh candle at midnight.
 - **Sunpatch** (`sunpatch/`) — the day as a rectangle of sunlight moving across a room: the patch climbs down the left wall at dawn, crosses the floor by noon, and climbs the right wall at dusk, its colour shifting amber to pale gold to honey orange; hour ticks are etched on the arc it travels, and after dark a faint moonlight patch drifts the same path.
+- **Blossom** (`blossom/`) — the day as a flower opening, after Linnaeus's flower clock (1751): twenty-four petals in two whorls, one for each hour — the outer whorl opens through the morning, the inner through the afternoon and evening; the count of open petals is the hour, the half-open petal is the minutes, and at midnight the flower is a tight bud, in full bloom at 23:59.
 
 All client-side, no dependencies.

@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Blossom — Timepieces № 17</title>
+<!-- blossom-no17-bloom -->
+<style>
+html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#0a0d0a; touch-action:none; }
+body { display:flex; align-items:center; justify-content:center; }
+canvas { position:fixed; inset:0; display:block; }
+.corner { position:fixed; top:18px; left:20px; color:rgba(232,222,205,0.62);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.28em; pointer-events:none; user-select:none;
+  opacity:1; transition:opacity .6s ease; }
+.clock { position:fixed; left:0; right:0; bottom:max(20px, env(safe-area-inset-bottom));
+  text-align:center; color:rgba(232,222,205,0.92);
+  font:16px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.34em; pointer-events:none; user-select:none;
+  opacity:0; transition:opacity .6s ease; }
+.clock.show { opacity:1; }
+.clock small { display:block; margin-top:6px; font-size:11px;
+  letter-spacing:0.3em; color:rgba(232,222,205,0.55); }
+.hint { position:fixed; left:0; right:0; bottom:calc(max(20px, env(safe-area-inset-bottom)) + 34px);
+  text-align:center; color:rgba(232,222,205,0.4);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.22em; pointer-events:none; user-select:none;
+  transition:opacity 1.2s ease; }
+body.clean .corner, body.clean .clock, body.clean .hint { opacity:0 !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="corner">№ 17 &middot; BLOSSOM</div>
+<div class="hint" id="hint">tap for exact time</div>
+<div class="clock" id="clock"></div>
+<script>
+'use strict';
+// BLOSSOM — the day as a flower opening, after Linnaeus's flower
+// clock (horologium florae, 1751): the naturalist's garden where
+// a different flower opened at each hour, so the time could be
+// read from which blooms were open. Here one flower keeps the
+// whole day: twenty-four petals in two whorls, one for each hour.
+// The outer whorl opens through the morning, the inner whorl
+// through the afternoon and evening — petal k unfurls during
+// hour k, so the count of open petals is the hour, the half-open
+// petal is the minutes, and the bloom sweeps clockwise round the
+// dial like a hand. At midnight the flower is a tight bud; at
+// 23:59 it stands in full bloom, and a new bud begins. The heart
+// is gold, the stamens rise as the flower opens, and the light
+// behind it follows the day — blue-silver at night, rose at
+// dawn, pale gold at noon, amber at dusk. Pollen drifts in the
+// light, and the heart flares on every new second. Tap cycles
+// the labels. ?hour=9.75 and ?time=09:45 both pin the time.
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const clockEl = document.getElementById('clock');
+const hintEl = document.getElementById('hint');
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+
+function pinnedTime() {
+  const q = new URLSearchParams(location.search);
+  const t = q.get('time');
+  if (t) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+    if (m) return { h: (+m[1]) % 24, m: +m[2], s: 0 };
+  }
+  const hf = parseFloat(q.get('hour'));
+  if (isFinite(hf)) {
+    let h = Math.floor(hf);
+    let m = Math.round((hf - h) * 60);
+    if (m === 60) { m = 0; h += 1; }
+    return { h: ((h % 24) + 24) % 24, m, s: 0 };
+  }
+  return null;
+}
+const pinned = pinnedTime();
+
+function nowParts() {
+  if (pinned) return pinned;
+  const d = new Date();
+  return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), ms: d.getMilliseconds() };
+}
+
+// --- helpers --------------------------------------------------
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function smooth(t) { return t * t * (3 - 2 * t); }
+// deterministic jitter in [-1, 1] from an integer seed
+function hash(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return (x - Math.floor(x)) * 2 - 1;
+}
+// colour stops: [u, r, g, b]; lerps through the stops in order.
+function ramp(stops, u) {
+  if (u <= stops[0][0]) return stops[0].slice(1);
+  for (let i = 1; i < stops.length; i++) {
+    if (u <= stops[i][0]) {
+      const t = (u - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      return [
+        Math.round(lerp(stops[i - 1][1], stops[i][1], t)),
+        Math.round(lerp(stops[i - 1][2], stops[i][2], t)),
+        Math.round(lerp(stops[i - 1][3], stops[i][3], t))
+      ];
+    }
+  }
+  return stops[stops.length - 1].slice(1);
+}
+function css(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+function mix(c1, c2, t) {
+  return [Math.round(lerp(c1[0], c2[0], t)),
+          Math.round(lerp(c1[1], c2[1], t)),
+          Math.round(lerp(c1[2], c2[2], t))];
+}
+
+// The light behind the flower, through the day (hour 0-24).
+const LIGHT = [
+  [0.0, 96, 110, 150], [5.0, 96, 110, 150], [6.5, 214, 150, 120],
+  [9.0, 240, 205, 140], [12.5, 250, 232, 185], [16.0, 242, 200, 120],
+  [18.5, 232, 150, 95], [20.0, 170, 120, 140], [22.0, 100, 112, 152],
+  [24.0, 96, 110, 150]
+];
+
+// Pollen motes: fixed seeds, drifting slowly round the bloom.
+const MOTES = [];
+for (let i = 0; i < 18; i++) {
+  MOTES.push({
+    ang: i * 2.39996,
+    rad: 0.55 + 0.8 * ((i * 0.377 + 0.13) % 1),
+    r: 0.8 + ((i * 0.731) % 1) * 1.4,
+    ph: i * 1.7,
+    dir: (i % 2 === 0) ? 1 : -1
+  });
+}
+
+function draw(now) {
+  const { h, m, s } = nowParts();
+  const hourFloat = h + m / 60 + s / 3600;
+  const tSec = now / 1000;
+  const frac = pinned ? 0 : (nowParts().ms || 0) / 1000;
+  const v = Math.min(W, H);
+  const cx = W / 2;
+  const cy = H * 0.42;
+  const R = v * 0.30;              // outer petal length
+  const Ri = R * 0.70;             // inner petal length
+
+  // petal k (0-23) opens during hour k
+  function openness(k) { return clamp(hourFloat - k, 0, 1); }
+  let totalOpen = 0;
+  for (let k = 0; k < 24; k++) totalOpen += openness(k);
+  const openCount = Math.floor(hourFloat);
+  const curPetal = Math.floor(hourFloat) % 24;
+  const light = ramp(LIGHT, hourFloat);
+  const isNight = hourFloat < 5.5 || hourFloat >= 19.5;
+
+  // --- ground -------------------------------------------------
+  ctx.clearRect(0, 0, W, H);
+  const g = ctx.createRadialGradient(cx, cy, v * 0.05, cx, H * 0.55, v * 0.95);
+  g.addColorStop(0, '#141a12');
+  g.addColorStop(0.55, '#0d110c');
+  g.addColorStop(1, '#070907');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // ambient glow behind the flower, in the colour of the hour
+  const glowR = v * 0.52;
+  const gg = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
+  gg.addColorStop(0, css(light, isNight ? 0.13 : 0.16));
+  gg.addColorStop(0.55, css(light, isNight ? 0.05 : 0.06));
+  gg.addColorStop(1, css(light, 0));
+  ctx.fillStyle = gg;
+  ctx.fillRect(cx - glowR, cy - glowR, glowR * 2, glowR * 2);
+
+  // --- stem and leaves ----------------------------------------
+  // A single stem curves from the flower down off the bottom
+  // edge; two leaves grow from it.
+  const stemTop = [cx, cy + R * 0.08];
+  const stemBot = [cx + W * 0.02, H + 4];
+  const stemCtl = [cx - W * 0.06, cy + (H - cy) * 0.52];
+  function stemPoint(t) {
+    const u = 1 - t;
+    return [
+      u * u * stemTop[0] + 2 * u * t * stemCtl[0] + t * t * stemBot[0],
+      u * u * stemTop[1] + 2 * u * t * stemCtl[1] + t * t * stemBot[1]
+    ];
+  }
+  function stemTangent(t) {
+    const u = 1 - t;
+    return [
+      2 * u * (stemCtl[0] - stemTop[0]) + 2 * t * (stemBot[0] - stemCtl[0]),
+      2 * u * (stemCtl[1] - stemTop[1]) + 2 * t * (stemBot[1] - stemCtl[1])
+    ];
+  }
+  ctx.strokeStyle = '#2a3622';
+  ctx.lineWidth = Math.max(2, v * 0.011);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(stemTop[0], stemTop[1]);
+  ctx.quadraticCurveTo(stemCtl[0], stemCtl[1], stemBot[0], stemBot[1]);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(88,110,66,0.5)';
+  ctx.lineWidth = Math.max(1, v * 0.004);
+  ctx.beginPath();
+  ctx.moveTo(stemTop[0], stemTop[1]);
+  ctx.quadraticCurveTo(stemCtl[0], stemCtl[1], stemBot[0], stemBot[1]);
+  ctx.stroke();
+
+  function leaf(t, side) {
+    const p = stemPoint(t);
+    const tg = stemTangent(t);
+    const baseAng = Math.atan2(tg[1], tg[0]);
+    // leaves point outward and upward from the stem: the stem
+    // tangent runs down, so the leaf turns ~130° off it
+    const ang = baseAng + side * 2.27;
+    const len = v * 0.105 * (1 + 0.08 * hash(t * 100 + side));
+    const wid = len * 0.34;
+    ctx.save();
+    ctx.translate(p[0], p[1]);
+    ctx.rotate(ang);
+    ctx.fillStyle = '#2e3d26';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(len * 0.42, -wid * 0.95, len * 0.92, -wid * 0.18);
+    ctx.quadraticCurveTo(len * 0.98, 0, len * 0.92, wid * 0.18);
+    ctx.quadraticCurveTo(len * 0.42, wid * 0.95, 0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(200,220,170,0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(len * 0.06, 0);
+    ctx.lineTo(len * 0.9, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+  leaf(0.38, 1);
+  leaf(0.62, -1);
+
+  // --- petals ---------------------------------------------------
+  // Outer whorl: hours 0-11, pale cream with a rose blush.
+  // Inner whorl: hours 12-23, deeper rose. A furled petal is
+  // short, narrow and dark — a sliver of the bud; an open one
+  // lies flat, wide and pale. Each petal carries a little
+  // jitter in size, angle and colour so the bloom is not a
+  // pinwheel.
+  const OUT_BASE = [210, 138, 108], OUT_TIP = [243, 214, 178];
+  const OUT_FURLED_BASE = [116, 72, 56], OUT_FURLED_TIP = [160, 112, 86];
+  const IN_BASE = [188, 108, 92], IN_TIP = [232, 186, 146];
+  const IN_FURLED_BASE = [104, 56, 46], IN_FURLED_TIP = [142, 88, 66];
+
+  function petal(k) {
+    const inner = k >= 12;
+    const o = smooth(openness(k));
+    // rotation that takes local "up" (0,-1) to the clock direction
+    // (sin φ, -cos φ): φ = k*30°, top = 0, right = 3, bottom = 6
+    const ang = ((k % 12) * 30 + hash(k) * 2.2) * Math.PI / 180;
+    const Lmax = (inner ? Ri : R) * (1 + hash(k * 3 + 1) * 0.05);
+    const Wmax = (inner ? Ri : R) * 0.20 * (1 + hash(k * 5 + 2) * 0.08);
+    const len = Lmax * (0.34 + 0.66 * o);
+    const wid = Wmax * (0.30 + 0.70 * o);
+    const base = mix(inner ? IN_FURLED_BASE : OUT_FURLED_BASE,
+                     inner ? IN_BASE : OUT_BASE, o);
+    const tip = mix(inner ? IN_FURLED_TIP : OUT_FURLED_TIP,
+                    inner ? IN_TIP : OUT_TIP, o);
+    // per-petal tint jitter
+    const tj = hash(k * 7 + 3) * 5;
+    const tipJ = [tip[0] + tj, tip[1] + tj * 0.6, tip[2] + tj * 0.4];
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(ang);
+    const grad = ctx.createLinearGradient(0, 0, 0, -len);
+    grad.addColorStop(0, css(base, 1));
+    grad.addColorStop(0.45, css(mix(base, tipJ, 0.55), 1));
+    grad.addColorStop(1, css(tipJ, 1));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-wid * 0.98, -len * 0.32, -wid * 0.82, -len * 0.74,
+                      -wid * 0.12, -len * 0.96);
+    ctx.quadraticCurveTo(0, -len * 1.03, wid * 0.12, -len * 0.96);
+    ctx.bezierCurveTo(wid * 0.72, -len * 0.74, wid * 0.88, -len * 0.32, 0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(90,50,40,0.16)';
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+    // vein: a pale line up the petal once it has opened
+    if (o > 0.5) {
+      ctx.strokeStyle = 'rgba(255,250,235,' + (0.28 * (o - 0.5) * 2) + ')';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -len * 0.10);
+      ctx.lineTo(0, -len * 0.88);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return { ang, len, wid, o };
+  }
+
+  // Draw the furled petals first so open ones layer over them,
+  // then the open ones, the growing petal last on top.
+  for (let k = 0; k < 24; k++) {
+    if (openness(k) < 0.5 && k !== curPetal) petal(k);
+  }
+  for (let k = 0; k < 24; k++) {
+    if (openness(k) >= 0.5 && k !== curPetal) petal(k);
+  }
+  const cur = petal(curPetal);
+
+  // --- heart ----------------------------------------------------
+  // A gold heart that the stamens rise from as the flower opens,
+  // flaring on every new second.
+  const heartR = R * 0.185;
+  const flare = pinned ? 0.03 : Math.exp(-frac * 3.5) * 0.20;
+  const heartA = 0.25 + 0.75 * (totalOpen / 24);
+  const hg = ctx.createRadialGradient(cx, cy, 0, cx, cy, heartR * 3.2);
+  hg.addColorStop(0, 'rgba(255,214,120,' + (0.30 * heartA + flare) + ')');
+  hg.addColorStop(1, 'rgba(255,214,120,0)');
+  ctx.fillStyle = hg;
+  ctx.beginPath();
+  ctx.arc(cx, cy, heartR * 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  const hd = ctx.createRadialGradient(cx, cy, 0, cx, cy, heartR);
+  hd.addColorStop(0, 'rgba(247,215,116,' + heartA + ')');
+  hd.addColorStop(0.7, 'rgba(217,164,65,' + heartA + ')');
+  hd.addColorStop(1, 'rgba(168,124,42,' + heartA + ')');
+  ctx.fillStyle = hd;
+  ctx.beginPath();
+  ctx.arc(cx, cy, heartR, 0, Math.PI * 2);
+  ctx.fill();
+  // stamens: fine filaments with a dot at the tip
+  ctx.strokeStyle = 'rgba(232,194,90,' + (0.55 * heartA + 0.2) + ')';
+  ctx.fillStyle = 'rgba(247,222,140,' + (0.8 * heartA + 0.15) + ')';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 18; i++) {
+    const a = i * 2.39996;
+    const r0 = heartR * 0.55, r1 = heartR * (1.35 + 0.25 * hash(i * 11));
+    const x0 = cx + Math.cos(a) * r0, y0 = cy + Math.sin(a) * r0;
+    const x1 = cx + Math.cos(a) * r1, y1 = cy + Math.sin(a) * r1;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x1, y1, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // growing petal's tip catches a little of the second's flare —
+  // small and close to the tip, never a floating orb
+  if (cur.o > 0.05 && cur.o < 1) {
+    // tip position: the petal points along angle cur.ang from centre
+    const tip = [
+      cx + Math.sin(cur.ang) * cur.len,
+      cy - Math.cos(cur.ang) * cur.len
+    ];
+    const tg = ctx.createRadialGradient(tip[0], tip[1], 0, tip[0], tip[1], cur.wid * 1.3);
+    tg.addColorStop(0, 'rgba(255,222,150,' + (0.10 + flare * 0.5) + ')');
+    tg.addColorStop(1, 'rgba(255,222,150,0)');
+    ctx.fillStyle = tg;
+    ctx.beginPath();
+    ctx.arc(tip[0], tip[1], cur.wid * 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // --- pollen motes ----------------------------------------------
+  MOTES.forEach(function (mt) {
+    const a = mt.ang + tSec * 0.008 * mt.dir;
+    const px = cx + Math.cos(a) * R * mt.rad;
+    const py = cy + Math.sin(a) * R * mt.rad * 0.92
+             + Math.sin(tSec * 0.15 + mt.ph) * 4;
+    const tw = 0.5 + 0.5 * Math.sin(tSec * 0.7 + mt.ph * 2.1);
+    ctx.fillStyle = css(light, 0.12 + 0.4 * tw);
+    ctx.beginPath();
+    ctx.arc(px, py, mt.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // --- hour numerals and dots on the dial ------------------------
+  // Cardinal pairs: outer hour above, inner hour below the point.
+  // The other eight positions carry a small dot.
+  const Rn = R * 1.17;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = Math.round(v * 0.020) + 'px Georgia, serif';
+  const pairs = [
+    { k: 0,  label: ['0', '12'] },
+    { k: 3,  label: ['3', '15'] },
+    { k: 6,  label: ['6', '18'] },
+    { k: 9,  label: ['9', '21'] }
+  ];
+  pairs.forEach(function (p) {
+    const a = (p.k * 30 - 90) * Math.PI / 180;
+    const x = cx + Math.cos(a) * Rn;
+    const y = cy + Math.sin(a) * Rn;
+    const isCur = (Math.floor(hourFloat) % 12) === p.k;
+    const dx = Math.cos(a), dy = Math.sin(a);
+    const off = v * 0.016;
+    // the outer hour sits on the outer side, the inner hour inside —
+    // the way the two whorls sit — with a dark outline so the
+    // numerals read on petals, stem and dark ground alike
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(10,12,8,0.55)';
+    ctx.fillStyle = 'rgba(232,222,205,' + (isCur ? 0.95 : 0.55) + ')';
+    ctx.strokeText(p.label[0], x + dx * off, y + dy * off);
+    ctx.fillText(p.label[0], x + dx * off, y + dy * off);
+    ctx.fillStyle = 'rgba(232,222,205,' + (isCur ? 0.8 : 0.42) + ')';
+    ctx.strokeText(p.label[1], x - dx * off, y - dy * off);
+    ctx.fillText(p.label[1], x - dx * off, y - dy * off);
+  });
+  ctx.fillStyle = 'rgba(232,222,205,0.35)';
+  for (let k = 0; k < 12; k++) {
+    if (k % 3 === 0) continue;
+    const a = (k * 30 - 90) * Math.PI / 180;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * Rn, cy + Math.sin(a) * Rn, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // vignette
+  const vg = ctx.createRadialGradient(W / 2, H * 0.45, v * 0.42,
+                                      W / 2, H * 0.5, Math.max(W, H) * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.26)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- readout --------------------------------------------------
+  const hh = String(h).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  let phase;
+  if (hourFloat < 1) phase = 'A NEW BUD';
+  else if (hourFloat < 6) phase = 'FIRST PETALS';
+  else if (hourFloat < 12) phase = 'OPENING';
+  else if (hourFloat < 13) phase = 'HALF BLOOM';
+  else if (hourFloat < 18) phase = 'SECOND WHORL';
+  else if (hourFloat < 23) phase = 'NEARLY FULL';
+  else phase = 'FULL BLOOM';
+  clockEl.innerHTML = hh + ':' + mm + ':' + ss +
+    '<small>' + openCount + ' OF 24 PETALS OPEN &middot; ' + phase +
+    '<br>FULL BLOOM AT MIDNIGHT</small>';
+}
+
+// Tap cycles: corner only -> corner + readout -> clean -> corner only.
+let mode = 0;
+let hintHidden = false;
+function hideHint() {
+  if (!hintHidden) { hintHidden = true; hintEl.style.opacity = '0'; }
+}
+setTimeout(hideHint, 6000);
+
+document.addEventListener('pointerdown', () => {
+  mode = (mode + 1) % 3;
+  clockEl.classList.toggle('show', mode === 1);
+  document.body.classList.toggle('clean', mode === 2);
+  hideHint();
+});
+
+function frame(now) {
+  draw(now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

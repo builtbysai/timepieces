@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ascent — Timepieces № 18</title>
+<!-- ascent-no18-climb -->
+<style>
+html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#08090f; touch-action:none; }
+body { display:flex; align-items:center; justify-content:center; }
+canvas { position:fixed; inset:0; display:block; }
+.corner { position:fixed; top:18px; left:20px; color:rgba(232,222,205,0.62);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.28em; pointer-events:none; user-select:none;
+  opacity:1; transition:opacity .6s ease; }
+.clock { position:fixed; left:0; right:0; bottom:max(20px, env(safe-area-inset-bottom));
+  text-align:center; color:rgba(232,222,205,0.92);
+  font:16px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.34em; pointer-events:none; user-select:none;
+  opacity:0; transition:opacity .6s ease; }
+.clock.show { opacity:1; }
+.clock small { display:block; margin-top:6px; font-size:11px;
+  letter-spacing:0.3em; color:rgba(232,222,205,0.55); }
+.hint { position:fixed; left:0; right:0; bottom:calc(max(20px, env(safe-area-inset-bottom)) + 34px);
+  text-align:center; color:rgba(232,222,205,0.4);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.22em; pointer-events:none; user-select:none;
+  transition:opacity 1.2s ease; }
+body.clean .corner, body.clean .clock, body.clean .hint { opacity:0 !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="corner">№ 18 &middot; ASCENT</div>
+<div class="hint" id="hint">tap for exact time</div>
+<div class="clock" id="clock"></div>
+<script>
+'use strict';
+// ASCENT — the day as a staircase climbed by a lantern light.
+// Twenty-four stone steps rise across the dark, one for each
+// hour, and a small warm light makes the climb: the step it
+// stands on is the hour, its place across the tread — left
+// edge at :00, right edge at :59 — is the minutes, and its
+// soft pulse and bob keep the seconds. The steps behind it
+// stay lit where it has passed; the steps ahead wait in cool
+// shadow. At the top a doorway glows a little brighter as
+// the light draws near, and at 23:59 the light stands on the
+// last tread, about to arrive. At midnight the climb begins
+// again at the foot of the stairs. The sky behind the stair
+// follows the day — silver-blue at night, rose at dawn, pale
+// gold at noon, amber at dusk — and stars come out after
+// dark. Tap cycles the labels. ?hour=17.4 and ?time=17:24
+// both pin the time.
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const clockEl = document.getElementById('clock');
+const hintEl = document.getElementById('hint');
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+
+function pinnedTime() {
+  const q = new URLSearchParams(location.search);
+  const t = q.get('time');
+  if (t) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+    if (m) return { h: (+m[1]) % 24, m: +m[2], s: 0 };
+  }
+  const hf = parseFloat(q.get('hour'));
+  if (isFinite(hf)) {
+    let h = Math.floor(hf);
+    let m = Math.round((hf - h) * 60);
+    if (m === 60) { m = 0; h += 1; }
+    return { h: ((h % 24) + 24) % 24, m, s: 0 };
+  }
+  return null;
+}
+const pinned = pinnedTime();
+
+function nowParts() {
+  if (pinned) return pinned;
+  const d = new Date();
+  return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), ms: d.getMilliseconds() };
+}
+
+// --- helpers --------------------------------------------------
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function hash(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return (x - Math.floor(x)) * 2 - 1;
+}
+function ramp(stops, u) {
+  if (u <= stops[0][0]) return stops[0].slice(1);
+  for (let i = 1; i < stops.length; i++) {
+    if (u <= stops[i][0]) {
+      const t = (u - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      return [
+        Math.round(lerp(stops[i - 1][1], stops[i][1], t)),
+        Math.round(lerp(stops[i - 1][2], stops[i][2], t)),
+        Math.round(lerp(stops[i - 1][3], stops[i][3], t))
+      ];
+    }
+  }
+  return stops[stops.length - 1].slice(1);
+}
+function css(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+function mix(c1, c2, t) {
+  return [Math.round(lerp(c1[0], c2[0], t)),
+          Math.round(lerp(c1[1], c2[1], t)),
+          Math.round(lerp(c1[2], c2[2], t))];
+}
+
+// The colour of the hour, through the day (hour 0-24).
+const LIGHT = [
+  [0.0, 96, 110, 150], [5.0, 96, 110, 150], [6.5, 214, 150, 120],
+  [9.0, 240, 205, 140], [12.5, 250, 232, 185], [16.0, 242, 200, 120],
+  [18.5, 232, 150, 95], [20.0, 170, 120, 140], [22.0, 100, 112, 152],
+  [24.0, 96, 110, 150]
+];
+
+// Stars: fixed seeds scattered over the upper sky.
+const STARS = [];
+for (let i = 0; i < 90; i++) {
+  STARS.push({
+    x: (hash(i * 1.37 + 5) + 1) / 2,
+    y: ((hash(i * 2.91 + 41) + 1) / 2) * 0.70,
+    r: 0.6 + ((hash(i * 4.13 + 9) + 1) / 2) * 1.1,
+    ph: i * 1.93
+  });
+}
+
+function draw(now) {
+  const { h, m, s } = nowParts();
+  const hourFloat = h + m / 60 + s / 3600;
+  const tSec = now / 1000;
+  const fracSec = pinned ? 0.35 : (nowParts().ms || 0) / 1000;
+  const v = Math.min(W, H);
+
+  const step = Math.min(23, Math.floor(hourFloat));
+  const across = clamp(hourFloat - step, 0, 1);   // minutes across the tread
+  const light = ramp(LIGHT, hourFloat);
+  const daylight = (hourFloat > 6 && hourFloat < 18)
+    ? Math.sin((hourFloat - 6) / 12 * Math.PI) : 0;
+  const darkness = 1 - daylight;
+
+  // --- stair geometry ------------------------------------------
+  const x0 = W * 0.055;
+  const x1 = W * 0.865;
+  const yBase = H * 0.80;          // tread level of step 0
+  const yTop = H * 0.24;           // tread level of step 23
+  const stepW = (x1 - x0) / 24;
+  const stepH = (yBase - yTop) / 23;
+  const landX = x1;                // top landing runs to the right edge
+  const landEnd = W * 0.965;
+  const orbR = clamp(Math.min(stepW, stepH * 1.6) * 0.40, 4.2, 15);
+
+  function treadX(i) { return x0 + i * stepW; }
+  function treadY(i) { return yBase - i * stepH; }
+
+  // the light's place: across its tread, padded so it never
+  // hangs over the riser edge
+  const pad = orbR * 0.55;
+  const orbX = treadX(step) + pad + across * Math.max(1, stepW - pad * 2);
+  const bob = Math.sin(tSec * Math.PI * 2) * Math.min(2.2, orbR * 0.16);
+  const orbY = treadY(step) - orbR * 0.92 + bob;
+  const flare = Math.exp(-fracSec * 3.2);        // pulse on each new second
+  const near = hourFloat / 24;                   // how near the top
+
+  // --- sky -------------------------------------------------------
+  ctx.clearRect(0, 0, W, H);
+  let skyTop = mix([9, 11, 20], light, 0.05 + 0.16 * daylight);
+  skyTop = mix(skyTop, [52, 68, 98], daylight * 0.38);
+  let skyMid = mix([12, 13, 22], light, 0.04 + 0.10 * daylight);
+  skyMid = mix(skyMid, [40, 52, 78], daylight * 0.30);
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, css(skyTop, 1));
+  sky.addColorStop(0.55, css(skyMid, 1));
+  sky.addColorStop(1, '#06070b');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // a broad wash of the hour's colour behind the stair
+  const washR = Math.max(W, H) * 0.62;
+  const wash = ctx.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, washR);
+  wash.addColorStop(0, css(light, 0.05 + 0.10 * daylight));
+  wash.addColorStop(1, css(light, 0));
+  ctx.fillStyle = wash;
+  ctx.fillRect(0, 0, W, H);
+
+  // stars after dark
+  if (darkness > 0.25) {
+    STARS.forEach(function (st) {
+      const tw = 0.55 + 0.45 * Math.sin(tSec * 0.8 + st.ph);
+      ctx.fillStyle = 'rgba(232,228,214,' + (darkness * 0.75 * tw) + ')';
+      ctx.beginPath();
+      ctx.arc(st.x * W, st.y * H, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // --- the doorway at the top ------------------------------------
+  // A simple arch on the landing, glowing warmer as the light
+  // climbs toward it.
+  const doorW = clamp(stepW * 2.2, 22, 64);
+  const doorH = doorW * 2.15;
+  const doorX = landEnd - doorW * 1.15;
+  const doorBaseY = yTop;
+  const doorTopY = doorBaseY - doorH;
+  const doorGlow = 0.10 + 0.55 * near * near;
+
+  const dg = ctx.createRadialGradient(
+    doorX + doorW / 2, doorBaseY - doorH * 0.45, 0,
+    doorX + doorW / 2, doorBaseY - doorH * 0.45, doorH * 1.5);
+  dg.addColorStop(0, 'rgba(255,196,110,' + (doorGlow * 0.35) + ')');
+  dg.addColorStop(1, 'rgba(255,196,110,0)');
+  ctx.fillStyle = dg;
+  ctx.fillRect(doorX - doorH, doorTopY - doorH, doorW + doorH * 2, doorH * 2.4);
+
+  function archPath(inset) {
+    const x = doorX + inset, w = doorW - inset * 2;
+    const top = doorTopY + inset, base = doorBaseY;
+    ctx.beginPath();
+    ctx.moveTo(x, base);
+    ctx.lineTo(x, top + w / 2);
+    ctx.arc(x + w / 2, top + w / 2, w / 2, Math.PI, 0);
+    ctx.lineTo(x + w, base);
+    ctx.closePath();
+  }
+  archPath(0);
+  const doorFill = ctx.createLinearGradient(0, doorTopY, 0, doorBaseY);
+  doorFill.addColorStop(0, 'rgba(255,214,140,' + (0.10 + doorGlow * 0.5) + ')');
+  doorFill.addColorStop(1, 'rgba(255,170,80,' + (0.05 + doorGlow * 0.35) + ')');
+  ctx.fillStyle = doorFill;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(240,220,180,' + (0.30 + doorGlow * 0.45) + ')';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  archPath(3.5);
+  ctx.strokeStyle = 'rgba(240,220,180,' + (0.12 + doorGlow * 0.25) + ')';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  // --- the staircase ---------------------------------------------
+  // One silhouette: up the treads and risers, along the landing,
+  // then down to the ground.
+  const footX = x0 - stepW * 0.9;          // a low slab at the foot
+  const footY = treadY(0) + stepH * 0.85;
+  ctx.beginPath();
+  ctx.moveTo(footX, H);
+  ctx.lineTo(footX, footY);
+  ctx.lineTo(x0, footY);
+  ctx.lineTo(x0, treadY(0));
+  for (let i = 0; i < 24; i++) {
+    ctx.lineTo(treadX(i) + stepW, treadY(i));
+    if (i < 23) ctx.lineTo(treadX(i) + stepW, treadY(i + 1));
+  }
+  ctx.lineTo(landEnd, yTop);
+  ctx.lineTo(landEnd, H);
+  ctx.closePath();
+  const stoneTop = mix([38, 41, 54], light, 0.08 + 0.10 * daylight);
+  const stone = ctx.createLinearGradient(0, yTop - stepH * 2, 0, H);
+  stone.addColorStop(0, css(stoneTop, 1));
+  stone.addColorStop(0.5, '#14161f');
+  stone.addColorStop(1, '#0a0b10');
+  ctx.fillStyle = stone;
+  ctx.fill();
+
+  // edge light on the foot slab
+  ctx.strokeStyle = 'rgba(232,222,205,0.18)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(footX, footY);
+  ctx.lineTo(x0, footY);
+  ctx.stroke();
+
+  // --- the lit path behind the light ------------------------------
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(255,180,90,0.55)';
+  ctx.shadowBlur = 9;
+  ctx.strokeStyle = 'rgba(255,190,100,0.5)';
+  ctx.lineWidth = Math.max(1.2, orbR * 0.22);
+  ctx.beginPath();
+  ctx.moveTo(treadX(0), treadY(0));
+  for (let i = 0; i < step; i++) {
+    ctx.lineTo(treadX(i) + stepW, treadY(i));
+    ctx.lineTo(treadX(i) + stepW, treadY(i + 1));
+  }
+  ctx.lineTo(orbX, treadY(step));
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // --- treads, ticks, numerals -------------------------------------
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < 24; i++) {
+    const tx = treadX(i), ty = treadY(i);
+    // tread edge
+    if (i < step) {
+      const age = 1 - (step - i) / 26;
+      ctx.strokeStyle = 'rgba(255,196,110,' + (0.16 + 0.30 * age) + ')';
+    } else if (i === step) {
+      ctx.strokeStyle = 'rgba(255,214,140,0.85)';
+    } else {
+      ctx.strokeStyle = 'rgba(220,224,235,' + (0.15 + 0.08 * daylight) + ')';
+    }
+    ctx.lineWidth = i === step ? 1.8 : 1.1;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx + stepW, ty);
+    ctx.stroke();
+    // riser hairline
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx, ty + stepH);
+    ctx.stroke();
+
+    // hour numeral on every third riser
+    if (i % 3 === 0) {
+      const isCur = i === step;
+      ctx.font = Math.round(clamp(stepH * 0.52, 8, 15)) + 'px Georgia, serif';
+      ctx.fillStyle = isCur
+        ? 'rgba(255,222,160,0.95)'
+        : 'rgba(232,222,205,' + (i < step ? 0.42 : 0.30) + ')';
+      ctx.fillText(String(i), tx + stepW / 2, ty + stepH * 0.56);
+    }
+  }
+  // landing edge
+  ctx.strokeStyle = 'rgba(255,214,140,' + (0.18 + doorGlow * 0.4) + ')';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(landX, yTop);
+  ctx.lineTo(landEnd, yTop);
+  ctx.stroke();
+
+  // quarter-hour ticks on the current tread
+  ctx.strokeStyle = 'rgba(255,230,180,0.5)';
+  ctx.lineWidth = 1;
+  for (let q = 1; q < 4; q++) {
+    const qx = treadX(step) + pad + (q / 4) * Math.max(1, stepW - pad * 2);
+    ctx.beginPath();
+    ctx.moveTo(qx, treadY(step));
+    ctx.lineTo(qx, treadY(step) + Math.min(5, stepH * 0.28));
+    ctx.stroke();
+  }
+
+  // --- the light ----------------------------------------------------
+  // pool of light on the tread: a soft ellipse, wider than tall
+  const poolR = Math.max(stepW * 1.7, orbR * 4.2);
+  ctx.save();
+  ctx.translate(orbX, treadY(step));
+  ctx.scale(1, 0.42);
+  const pool = ctx.createRadialGradient(0, 0, 0, 0, 0, poolR);
+  pool.addColorStop(0, 'rgba(255,200,110,' + (0.30 + flare * 0.12) + ')');
+  pool.addColorStop(1, 'rgba(255,200,110,0)');
+  ctx.fillStyle = pool;
+  ctx.beginPath();
+  ctx.arc(0, 0, poolR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // soft shadow where it rests
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(orbX, treadY(step) + 1.5, orbR * 0.85, orbR * 0.24, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // plumb hairline: the exact minute mark
+  ctx.strokeStyle = 'rgba(255,230,180,0.30)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(orbX, orbY + orbR * 0.7);
+  ctx.lineTo(orbX, treadY(step));
+  ctx.stroke();
+
+  // halo, breathing with the seconds
+  const haloR = orbR * (3.1 + flare * 0.9);
+  const halo = ctx.createRadialGradient(orbX, orbY, 0, orbX, orbY, haloR);
+  halo.addColorStop(0, 'rgba(255,214,140,' + (0.34 + flare * 0.16) + ')');
+  halo.addColorStop(0.4, 'rgba(255,190,100,' + (0.13 + flare * 0.06) + ')');
+  halo.addColorStop(1, 'rgba(255,190,100,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(orbX, orbY, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // the lantern itself: a warm sphere
+  const orb = ctx.createRadialGradient(
+    orbX - orbR * 0.32, orbY - orbR * 0.36, orbR * 0.1,
+    orbX, orbY, orbR);
+  orb.addColorStop(0, '#fff6dd');
+  orb.addColorStop(0.45, '#ffd98f');
+  orb.addColorStop(0.85, '#f0a84e');
+  orb.addColorStop(1, '#c97e2e');
+  ctx.fillStyle = orb;
+  ctx.beginPath();
+  ctx.arc(orbX, orbY, orbR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,240,200,0.5)';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  // --- ground shadow and vignette ----------------------------------
+  const gs = ctx.createRadialGradient(W * 0.5, H * 0.97, 0, W * 0.5, H * 0.97, W * 0.55);
+  gs.addColorStop(0, 'rgba(0,0,0,0.4)');
+  gs.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gs;
+  ctx.fillRect(0, H * 0.8, W, H * 0.2);
+
+  const vg = ctx.createRadialGradient(W / 2, H * 0.45, v * 0.42,
+                                      W / 2, H * 0.5, Math.max(W, H) * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.28)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- readout -------------------------------------------------------
+  const hh = String(h).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  let phase;
+  if (step < 1) phase = 'THE CLIMB BEGINS';
+  else if (step < 6) phase = 'LOWER STEPS';
+  else if (step < 12) phase = 'CLIMBING';
+  else if (step < 13) phase = 'HALFWAY UP';
+  else if (step < 18) phase = 'UPPER STEPS';
+  else if (step < 23) phase = 'NEAR THE TOP';
+  else phase = 'THE LAST STEP';
+  clockEl.innerHTML = hh + ':' + mm + ':' + ss +
+    '<small>STEP ' + step + ' OF 24 &middot; ' + m + ' MINUTES ACROSS &middot; ' + phase +
+    '<br>BACK TO THE FOOT AT MIDNIGHT</small>';
+}
+
+// Tap cycles: corner only -> corner + readout -> clean -> corner only.
+let mode = 0;
+let hintHidden = false;
+function hideHint() {
+  if (!hintHidden) { hintHidden = true; hintEl.style.opacity = '0'; }
+}
+setTimeout(hideHint, 6000);
+
+document.addEventListener('pointerdown', () => {
+  mode = (mode + 1) % 3;
+  clockEl.classList.toggle('show', mode === 1);
+  document.body.classList.toggle('clean', mode === 2);
+  hideHint();
+});
+
+function frame(now) {
+  draw(now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

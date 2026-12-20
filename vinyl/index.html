@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Vinyl — Timepieces № 20</title>
+<!-- vinyl-no20-groove -->
+<style>
+html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#120e0b; touch-action:none; }
+body { display:flex; align-items:center; justify-content:center; }
+canvas { position:fixed; inset:0; display:block; width:100dvw; height:100dvh; }
+.corner { position:fixed; top:18px; left:20px; color:rgba(240,228,205,0.62);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.28em; pointer-events:none; user-select:none;
+  opacity:1; transition:opacity .6s ease; }
+.clock { position:fixed; left:0; right:0; bottom:max(20px, env(safe-area-inset-bottom));
+  text-align:center; color:rgba(240,228,205,0.92);
+  font:16px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.34em; pointer-events:none; user-select:none;
+  opacity:0; transition:opacity .6s ease; }
+.clock.show { opacity:1; }
+.clock small { display:block; margin-top:6px; font-size:11px;
+  letter-spacing:0.3em; color:rgba(240,228,205,0.55); }
+.hint { position:fixed; left:0; right:0; bottom:calc(max(20px, env(safe-area-inset-bottom)) + 34px);
+  text-align:center; color:rgba(240,228,205,0.4);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.22em; pointer-events:none; user-select:none;
+  transition:opacity 1.2s ease; }
+body.clean .corner, body.clean .clock, body.clean .hint { opacity:0 !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="corner">№ 20 &middot; VINYL</div>
+<div class="hint" id="hint">tap for exact time</div>
+<div class="clock" id="clock"></div>
+<script>
+'use strict';
+// VINYL — the day as one side of a long-playing record.
+// Twenty-four tracks are cut into the disc, one for each hour.
+// The needle drops at the outer groove at midnight and travels
+// inward all day: the track it is playing is the hour, and how
+// far across that track it has travelled is the minutes. The
+// grooves already played catch the light a little warmer than
+// the ones still waiting. The label turns once a minute — the
+// small cream marker on its rim is the seconds — and its colour
+// follows the day, indigo in the small hours, amber at noon,
+// burnt orange at dusk. At midnight the record is flipped and
+// the needle returns to the edge. Tap cycles the labels.
+// ?hour=17.4 and ?time=17:24 both pin the time.
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const clockEl = document.getElementById('clock');
+const hintEl = document.getElementById('hint');
+const reduced = window.matchMedia &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+
+function pinnedTime() {
+  const q = new URLSearchParams(location.search);
+  const t = q.get('time');
+  if (t) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+    if (m) return { h: (+m[1]) % 24, m: +m[2], s: 0, ms: 0 };
+  }
+  const hf = parseFloat(q.get('hour'));
+  if (isFinite(hf)) {
+    let h = Math.floor(hf);
+    let m = Math.round((hf - h) * 60);
+    if (m === 60) { m = 0; h += 1; }
+    return { h: ((h % 24) + 24) % 24, m, s: 0, ms: 0 };
+  }
+  return null;
+}
+const pinned = pinnedTime();
+
+function nowParts() {
+  if (pinned) return pinned;
+  const d = new Date();
+  return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), ms: d.getMilliseconds() };
+}
+
+// --- helpers --------------------------------------------------
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function hash(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+function ramp(stops, u) {
+  if (u <= stops[0][0]) return stops[0].slice(1);
+  for (let i = 1; i < stops.length; i++) {
+    if (u <= stops[i][0]) {
+      const t = (u - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      return [
+        Math.round(lerp(stops[i - 1][1], stops[i][1], t)),
+        Math.round(lerp(stops[i - 1][2], stops[i][2], t)),
+        Math.round(lerp(stops[i - 1][3], stops[i][3], t))
+      ];
+    }
+  }
+  return stops[stops.length - 1].slice(1);
+}
+function css(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+function circle(x, y, r) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+}
+function annulus(x, y, rOuter, rInner) {
+  ctx.beginPath();
+  ctx.arc(x, y, rOuter, 0, Math.PI * 2);
+  ctx.arc(x, y, rInner, 0, Math.PI * 2, true);
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// The label's colour through the day (hour 0-24).
+const LABEL = [
+  [0,   44,  52,  84],   // small hours, indigo
+  [5,   62,  56,  88],
+  [7,  168,  84,  52],   // dawn, rust
+  [10, 196, 128,  56],
+  [13, 212, 152,  64],   // noon, amber gold
+  [17, 204, 118,  50],
+  [19, 172,  74,  44],   // dusk, burnt orange
+  [21,  96,  56,  78],   // plum
+  [24,  44,  52,  84]
+];
+
+function draw() {
+  const t = nowParts();
+  const secFloat = t.s + (t.ms || 0) / 1000;
+  const hourFloat = t.h + t.m / 60 + secFloat / 3600;
+  const dayFrac = clamp(hourFloat / 24, 0, 1);
+  const track = Math.min(23, Math.floor(hourFloat));
+  const labelCol = ramp(LABEL, hourFloat);
+
+  // --- ground -------------------------------------------------
+  const ground = ctx.createRadialGradient(
+    W / 2, H * 0.44, Math.min(W, H) * 0.1,
+    W / 2, H * 0.5, Math.max(W, H) * 0.85);
+  ground.addColorStop(0, '#241b13');
+  ground.addColorStop(0.55, '#17110c');
+  ground.addColorStop(1, '#0d0a07');
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- deck geometry ------------------------------------------
+  const S = Math.min(W * 0.94, H * 0.8, 880);
+  const deckX = (W - S) / 2;
+  const deckY = H * 0.47 - S / 2;
+  const cx = deckX + S * 0.455;
+  const cy = deckY + S * 0.53;
+  const R = S * 0.42;                    // record radius
+  const rOuter = R * 0.925;              // first groove, midnight
+  const rInner = R * 0.365;              // last groove, 23:59
+  const rLabel = R * 0.335;
+  const rNeedle = lerp(rOuter, rInner, dayFrac);
+  const pivot = { x: deckX + S * 0.835, y: deckY + S * 0.155 };
+
+  // soft shadow under the deck
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = S * 0.06;
+  ctx.shadowOffsetY = S * 0.025;
+  roundRect(deckX, deckY, S, S, S * 0.035);
+  ctx.fillStyle = '#2a1e14';
+  ctx.fill();
+  ctx.restore();
+
+  // walnut deck, lit from upper left
+  const deckGrad = ctx.createLinearGradient(deckX, deckY, deckX + S, deckY + S);
+  deckGrad.addColorStop(0, '#3d2b1c');
+  deckGrad.addColorStop(0.5, '#2e2015');
+  deckGrad.addColorStop(1, '#211710');
+  roundRect(deckX, deckY, S, S, S * 0.035);
+  ctx.fillStyle = deckGrad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(240,214,170,0.14)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // faint wood grain
+  ctx.save();
+  roundRect(deckX, deckY, S, S, S * 0.035);
+  ctx.clip();
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 46; i++) {
+    const gy = deckY + (i / 46) * S + hash(i * 3.7) * 4;
+    ctx.strokeStyle = 'rgba(0,0,0,' + (0.05 + hash(i) * 0.07) + ')';
+    ctx.beginPath();
+    ctx.moveTo(deckX, gy);
+    for (let x = 0; x <= 10; x++) {
+      ctx.lineTo(deckX + (x / 10) * S,
+        gy + Math.sin(x * 1.3 + i * 2.1) * S * 0.004);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // platter ring under the record
+  circle(cx, cy, R * 1.035);
+  ctx.fillStyle = '#191512';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(220,200,165,0.16)';
+  ctx.lineWidth = Math.max(1, S * 0.002);
+  ctx.stroke();
+
+  // --- the record ---------------------------------------------
+  const discGrad = ctx.createRadialGradient(
+    cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
+  discGrad.addColorStop(0, '#2b2724');
+  discGrad.addColorStop(0.6, '#171514');
+  discGrad.addColorStop(1, '#0c0b0a');
+  circle(cx, cy, R);
+  ctx.fillStyle = discGrad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(240,225,195,0.22)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.save();
+  circle(cx, cy, R);
+  ctx.clip();
+
+  // grooves already played hold a warmer light
+  if (rNeedle < rOuter) {
+    annulus(cx, cy, rOuter + R * 0.02, rNeedle);
+    ctx.fillStyle = 'rgba(255,196,120,0.055)';
+    ctx.fill();
+  }
+  // the track playing now glows a touch more
+  const bandW = (rOuter - rInner) / 24;
+  const rBandOuter = rOuter - track * bandW;
+  annulus(cx, cy, rBandOuter, rBandOuter - bandW);
+  ctx.fillStyle = css(labelCol, 0.13);
+  ctx.fill();
+
+  // fine groove lines
+  ctx.lineWidth = 1;
+  const grooveStep = Math.max(2.2, R * 0.006);
+  let gi = 0;
+  for (let r = rInner; r <= rOuter; r += grooveStep, gi++) {
+    const played = r >= rNeedle;
+    ctx.strokeStyle = played
+      ? 'rgba(255,224,180,' + (0.05 + hash(gi) * 0.07) + ')'
+      : 'rgba(230,222,205,' + (0.03 + hash(gi) * 0.05) + ')';
+    circle(cx, cy, r);
+    ctx.stroke();
+  }
+  // track separators: the silent bands between hours
+  for (let i = 0; i <= 24; i++) {
+    const r = rOuter - i * bandW;
+    ctx.strokeStyle = 'rgba(245,232,205,0.20)';
+    ctx.lineWidth = Math.max(1, R * 0.004);
+    circle(cx, cy, r);
+    ctx.stroke();
+  }
+
+  // specular sheen, fixed to the room while the disc turns
+  if (ctx.createConicGradient) {
+    const sheen = ctx.createConicGradient(-0.7, cx, cy);
+    sheen.addColorStop(0, 'rgba(255,240,215,0)');
+    sheen.addColorStop(0.08, 'rgba(255,240,215,0.13)');
+    sheen.addColorStop(0.2, 'rgba(255,240,215,0)');
+    sheen.addColorStop(0.5, 'rgba(255,240,215,0)');
+    sheen.addColorStop(0.58, 'rgba(255,240,215,0.09)');
+    sheen.addColorStop(0.7, 'rgba(255,240,215,0)');
+    sheen.addColorStop(1, 'rgba(255,240,215,0)');
+    circle(cx, cy, R);
+    ctx.fillStyle = sheen;
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // --- label, turning once a minute ---------------------------
+  const spin = reduced ? 0 : (secFloat / 60) * Math.PI * 2;
+  const labelGrad = ctx.createRadialGradient(
+    cx - rLabel * 0.4, cy - rLabel * 0.45, rLabel * 0.1, cx, cy, rLabel);
+  labelGrad.addColorStop(0, css(labelCol, 1));
+  labelGrad.addColorStop(1, css([
+    Math.round(labelCol[0] * 0.62),
+    Math.round(labelCol[1] * 0.62),
+    Math.round(labelCol[2] * 0.62)], 1));
+  circle(cx, cy, rLabel);
+  ctx.fillStyle = labelGrad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(250,238,214,0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  circle(cx, cy, rLabel * 0.86);
+  ctx.strokeStyle = 'rgba(250,238,214,0.28)';
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(spin);
+  // seconds marker on the label rim
+  circle(0, -rLabel * 0.86, Math.max(2, R * 0.012));
+  ctx.fillStyle = 'rgba(252,243,222,0.95)';
+  ctx.fill();
+  // curved label text
+  const text = 'TIMEPIECES · SIDE A · TWENTY-FOUR HOURS · ';
+  ctx.fillStyle = 'rgba(252,243,222,0.82)';
+  ctx.font = Math.max(7, R * 0.034) + 'px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const textR = rLabel * 0.68;
+  for (let i = 0; i < text.length; i++) {
+    const a = (i / text.length) * Math.PI * 2;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.translate(0, -textR);
+    ctx.fillText(text[i], 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // spindle
+  circle(cx, cy, Math.max(2.5, R * 0.016));
+  ctx.fillStyle = '#c9a86a';
+  ctx.fill();
+  circle(cx - R * 0.005, cy - R * 0.005, Math.max(1, R * 0.006));
+  ctx.fillStyle = 'rgba(255,246,224,0.9)';
+  ctx.fill();
+
+  // --- tonearm --------------------------------------------------
+  // Fixed arm length; the stylus rides the groove circle, so its
+  // point is the intersection of the groove and arm circles.
+  const dx = pivot.x - cx, dy = pivot.y - cy;
+  const d = Math.hypot(dx, dy);
+  const armLen = S * 0.47;
+  const a = (rNeedle * rNeedle - armLen * armLen + d * d) / (2 * d);
+  const hgt = Math.sqrt(Math.max(0, rNeedle * rNeedle - a * a));
+  const mx = cx + (a * dx) / d, my = cy + (a * dy) / d;
+  const needle = {
+    x: mx + (hgt * dy) / d,
+    y: my - (hgt * dx) / d
+  };
+  const armAngle = Math.atan2(needle.y - pivot.y, needle.x - pivot.x);
+
+  // counterweight stub behind the pivot
+  const cw = {
+    x: pivot.x - Math.cos(armAngle) * S * 0.062,
+    y: pivot.y - Math.sin(armAngle) * S * 0.062
+  };
+  ctx.strokeStyle = '#8f8578';
+  ctx.lineWidth = Math.max(2, S * 0.008);
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(pivot.x, pivot.y); ctx.lineTo(cw.x, cw.y); ctx.stroke();
+  circle(cw.x, cw.y, S * 0.024);
+  ctx.fillStyle = '#3a352f';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(230,215,185,0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // arm tube, with its shadow on the disc
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = S * 0.012;
+  ctx.shadowOffsetY = S * 0.01;
+  ctx.strokeStyle = '#cfc4ae';
+  ctx.lineWidth = Math.max(2.5, S * 0.009);
+  ctx.beginPath(); ctx.moveTo(pivot.x, pivot.y); ctx.lineTo(needle.x, needle.y); ctx.stroke();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,248,230,0.5)';
+  ctx.lineWidth = Math.max(1, S * 0.0025);
+  ctx.beginPath();
+  ctx.moveTo(pivot.x, pivot.y - S * 0.003);
+  ctx.lineTo(needle.x, needle.y - S * 0.003);
+  ctx.stroke();
+
+  // headshell at the stylus, angled like a real cartridge
+  ctx.save();
+  ctx.translate(needle.x, needle.y);
+  ctx.rotate(armAngle + 0.42);
+  const hsL = S * 0.052, hsW = S * 0.02;
+  roundRect(-hsL * 0.25, -hsW / 2, hsL, hsW, hsW * 0.3);
+  ctx.fillStyle = '#241d17';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(240,220,185,0.4)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+  // stylus glint, breathing with the seconds
+  const glint = 0.55 + 0.45 * Math.sin(secFloat * Math.PI * 2);
+  circle(needle.x, needle.y, Math.max(1.6, S * 0.004));
+  ctx.fillStyle = 'rgba(255,226,170,' + glint.toFixed(3) + ')';
+  ctx.fill();
+
+  // pivot base
+  circle(pivot.x, pivot.y, S * 0.042);
+  ctx.fillStyle = '#1d1915';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(230,215,185,0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  circle(pivot.x, pivot.y, S * 0.02);
+  const pivotGrad = ctx.createRadialGradient(
+    pivot.x - S * 0.008, pivot.y - S * 0.008, 1, pivot.x, pivot.y, S * 0.02);
+  pivotGrad.addColorStop(0, '#e8dcc2');
+  pivotGrad.addColorStop(1, '#7d7260');
+  ctx.fillStyle = pivotGrad;
+  ctx.fill();
+
+  // small power jewel on the deck, lower left
+  const jewel = { x: deckX + S * 0.07, y: deckY + S * 0.93 };
+  circle(jewel.x, jewel.y, Math.max(2, S * 0.006));
+  ctx.fillStyle = css(labelCol, 0.9);
+  ctx.fill();
+
+  // --- readout --------------------------------------------------
+  const pad = n => (n < 10 ? '0' : '') + n;
+  clockEl.innerHTML =
+    pad(t.h) + ':' + pad(t.m) + ':' + pad(t.s) +
+    '<small>track ' + (track + 1) + ' of 24 &middot; side a</small>';
+}
+
+// Tap cycles: corner only -> corner + readout -> clean -> corner only.
+let mode = 0;
+let hintTimer = setTimeout(() => { hintEl.style.opacity = '0'; }, 6000);
+function applyMode() {
+  document.body.classList.toggle('clean', mode === 2);
+  clockEl.classList.toggle('show', mode === 1);
+  if (mode !== 0) {
+    hintEl.style.opacity = '0';
+    clearTimeout(hintTimer);
+  }
+}
+window.addEventListener('pointerdown', () => {
+  mode = (mode + 1) % 3;
+  applyMode();
+});
+applyMode();
+
+function frame() {
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

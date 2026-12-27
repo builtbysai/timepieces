@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Frost — Timepieces № 21</title>
+<!-- frost-no21-fern -->
+<style>
+html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#0b0d12; touch-action:none; }
+body { display:flex; align-items:center; justify-content:center; }
+canvas { position:fixed; inset:0; display:block; width:100dvw; height:100dvh; }
+.corner { position:fixed; top:12px; left:16px; color:rgba(238,242,248,0.66);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.28em; pointer-events:none; user-select:none;
+  text-shadow:0 1px 8px rgba(0,0,0,0.7);
+  opacity:1; transition:opacity .6s ease; }
+.clock { position:fixed; left:0; right:0; bottom:calc(var(--sill, 96px) + 16px);
+  text-align:center; color:rgba(240,244,250,0.94);
+  font:16px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.22em; pointer-events:none; user-select:none;
+  text-shadow:0 1px 10px rgba(0,0,0,0.85), 0 0 22px rgba(0,0,0,0.6);
+  width:max-content; max-width:92vw; margin:0 auto;
+  padding:10px 20px 12px; box-sizing:border-box; white-space:nowrap; border-radius:999px;
+  background:rgba(8,10,16,0.58);
+  opacity:0; transition:opacity .6s ease; }
+.clock.show { opacity:1; }
+.clock small { display:block; margin-top:6px; font-size:11px;
+  letter-spacing:0.16em; color:rgba(240,244,250,0.72); }
+.hint { position:fixed; left:0; right:0; bottom:calc(var(--sill, 96px) + 58px);
+  text-align:center; color:rgba(238,242,248,0.66);
+  font:11px/1.4 Georgia,'Times New Roman',serif;
+  letter-spacing:0.22em; pointer-events:none; user-select:none;
+  text-shadow:0 1px 8px rgba(0,0,0,0.7);
+  width:max-content; max-width:92vw; margin:0 auto;
+  padding:6px 18px; border-radius:999px;
+  background:rgba(8,10,16,0.55);
+  transition:opacity 1.2s ease; }
+body.clean .corner, body.clean .clock, body.clean .hint { opacity:0 !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="corner">№ 21 &middot; FROST</div>
+<div class="hint" id="hint">tap for exact time</div>
+<div class="clock" id="clock"></div>
+<script>
+'use strict';
+// FROST — the day as frost creeping across a window pane.
+// At midnight the glass is clear and the night is all there.
+// Through the day a front of frost ferns grows in from the left,
+// crystal by crystal: where the front has reached, against the
+// hour ticks etched along the sill, is the hour; how far it has
+// crept toward the next tick is the minutes. The sky beyond the
+// glass keeps the day's own colours — indigo, dawn rose, noon
+// blue, dusk amber — so the clear glass shrinks as the light
+// changes. Sparkles run in the frost and one melt droplet slides
+// down a pane each minute: the seconds. By 23:59 the pane is
+// white from edge to edge; at midnight it is clear again.
+// Tap cycles the labels. ?hour=17.4 and ?time=17:24 pin the time.
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const clockEl = document.getElementById('clock');
+const hintEl = document.getElementById('hint');
+const reduced = window.matchMedia &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const frameW = clamp(Math.min(W, H) * 0.045, 16, 34);
+  const my = clamp(Math.min(W, H) * 0.05, 14, 56);
+  document.documentElement.style.setProperty(
+    '--sill', (my + frameW * 1.85) + 'px');
+}
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+
+function pinnedTime() {
+  const q = new URLSearchParams(location.search);
+  const t = q.get('time');
+  if (t) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+    if (m) return { h: (+m[1]) % 24, m: +m[2], s: 0, ms: 0 };
+  }
+  const hf = parseFloat(q.get('hour'));
+  if (isFinite(hf)) {
+    let h = Math.floor(hf);
+    let m = Math.round((hf - h) * 60);
+    if (m === 60) { m = 0; h += 1; }
+    return { h: ((h % 24) + 24) % 24, m, s: 0, ms: 0 };
+  }
+  return null;
+}
+const pinned = pinnedTime();
+
+function nowParts() {
+  if (pinned) return pinned;
+  const d = new Date();
+  return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), ms: d.getMilliseconds() };
+}
+
+// --- helpers --------------------------------------------------
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function ramp(stops, u) {
+  if (u <= stops[0][0]) return stops[0].slice(1);
+  for (let i = 1; i < stops.length; i++) {
+    if (u <= stops[i][0]) {
+      const t = (u - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      return [
+        Math.round(lerp(stops[i - 1][1], stops[i][1], t)),
+        Math.round(lerp(stops[i - 1][2], stops[i][2], t)),
+        Math.round(lerp(stops[i - 1][3], stops[i][3], t))
+      ];
+    }
+  }
+  return stops[stops.length - 1].slice(1);
+}
+function css(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+function circle(x, y, r) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// The sky beyond the glass, top and horizon, through the day.
+const SKY_TOP = [
+  [0,   10,  14,  34], [5,   16,  22,  52], [7,   74,  62,  96],
+  [9,   92, 130, 178], [13,  78, 128, 190], [17,  88, 112, 168],
+  [19,  58,  48,  92], [21,  18,  22,  54], [24,  10,  14,  34]
+];
+const SKY_LOW = [
+  [0,   26,  32,  58], [5,   44,  44,  78], [7,  232, 138,  92],
+  [9,  196, 208, 226], [13, 178, 208, 232], [17, 232, 178, 116],
+  [19,  238, 118,  66], [21,  52,  42,  78], [24,  26,  32,  58]
+];
+const HILL = [
+  [0,   12,  16,  30], [7,   52,  44,  58], [13,  66,  92, 104],
+  [19,  58,  40,  52], [24,  12,  16,  30]
+];
+
+// --- frost crystals, grown once -------------------------------
+// A fern in unit space: a curved stem with tapering leaflets,
+// each leaflet carrying its own small teeth. Fourteen variants;
+// every crystal on the pane is one of them, turned and scaled.
+function fernPaths(rng) {
+  const bend = (rng() - 0.5) * 0.55;
+  const stem = new Path2D();
+  const leaf = new Path2D();
+  const stemPt = t => [t, bend * t * t];
+  stem.moveTo(0, 0);
+  for (let i = 1; i <= 12; i++) {
+    const p = stemPt(i / 12);
+    stem.lineTo(p[0], p[1]);
+  }
+  const pairs = 11 + Math.floor(rng() * 4);
+  for (let i = 0; i < pairs; i++) {
+    const t = 0.08 + (i / pairs) * 0.88;
+    const base = stemPt(t);
+    const len = Math.pow(1 - t, 0.75) * 0.40 + 0.025;
+    for (const side of [-1, 1]) {
+      const ang = side * (0.78 + rng() * 0.22) + bend * t;
+      const tip = [base[0] + Math.cos(ang) * len,
+                   base[1] + Math.sin(ang) * len];
+      const mid = [base[0] + Math.cos(ang - side * 0.18) * len * 0.55,
+                   base[1] + Math.sin(ang - side * 0.18) * len * 0.55];
+      leaf.moveTo(base[0], base[1]);
+      leaf.quadraticCurveTo(mid[0], mid[1], tip[0], tip[1]);
+      // teeth along the leaflet
+      for (let k = 1; k <= 3; k++) {
+        const u = k / 4;
+        const px = lerp(base[0], tip[0], u), py = lerp(base[1], tip[1], u);
+        const tl = len * 0.23 * (1 - u * 0.6);
+        for (const ts of [-1, 1]) {
+          const ta = ang + ts * 0.85;
+          leaf.moveTo(px, py);
+          leaf.lineTo(px + Math.cos(ta) * tl, py + Math.sin(ta) * tl);
+        }
+      }
+    }
+  }
+  return { stem, leaf };
+}
+function rosettePaths(rng) {
+  const stem = new Path2D();
+  const leaf = new Path2D();
+  const arms = 6;
+  const rot = rng() * Math.PI;
+  for (let i = 0; i < arms; i++) {
+    const a = rot + (i / arms) * Math.PI * 2;
+    const tip = [Math.cos(a), Math.sin(a)];
+    stem.moveTo(0, 0);
+    stem.lineTo(tip[0], tip[1]);
+    for (let k = 1; k <= 3; k++) {
+      const u = k / 4;
+      const px = tip[0] * u, py = tip[1] * u;
+      const tl = 0.34 * (1 - u * 0.55);
+      for (const ts of [-1, 1]) {
+        const ta = a + ts * 0.9;
+        leaf.moveTo(px, py);
+        leaf.lineTo(px + Math.cos(ta) * tl, py + Math.sin(ta) * tl);
+      }
+    }
+  }
+  return { stem, leaf };
+}
+
+const rng = mulberry(20261227);
+const fernVariants = [];
+for (let i = 0; i < 14; i++) fernVariants.push(fernPaths(rng));
+const rosetteVariants = [];
+for (let i = 0; i < 6; i++) rosetteVariants.push(rosettePaths(rng));
+
+// Crystals seeded over the pane in normalised glass coordinates.
+// Each is born when the frost front reaches its x, then grows.
+const crystals = [];
+function seedCrystals(count, sizeMin, sizeMax, rosette) {
+  for (let i = 0; i < count; i++) {
+    let x = rng(), y = rng();
+    // bias toward the pane edges, where frost starts thickest
+    if (rng() < 0.42) y = rng() < 0.5 ? Math.pow(rng(), 2.2) * 0.5
+                                      : 1 - Math.pow(rng(), 2.2) * 0.5;
+    if (rng() < 0.18) x = Math.pow(rng(), 1.8);
+    crystals.push({
+      x, y,
+      size: lerp(sizeMin, sizeMax, Math.pow(rng(), 1.4)),
+      rot: rng() * Math.PI * 2,
+      flip: rng() < 0.5 ? -1 : 1,
+      variant: rosette
+        ? rosetteVariants[Math.floor(rng() * rosetteVariants.length)]
+        : fernVariants[Math.floor(rng() * fernVariants.length)],
+      tint: rng(),
+      birth: x + (rng() - 0.5) * 0.05
+    });
+  }
+}
+seedCrystals(120, 0.15, 0.30, false);   // hero ferns
+seedCrystals(240, 0.06, 0.14, false);   // small ferns
+seedCrystals(170, 0.025, 0.06, true);   // rosettes
+crystals.sort((a, b) => b.size - a.size);
+
+// Sparkles that live inside the frosted area.
+const sparkles = [];
+for (let i = 0; i < 150; i++) {
+  sparkles.push({ x: rng(), y: rng(), phase: rng() * Math.PI * 2,
+                  r: 0.8 + rng() * 1.5 });
+}
+// Stars beyond the glass.
+const stars = [];
+for (let i = 0; i < 190; i++) {
+  stars.push({ x: rng(), y: Math.pow(rng(), 1.5) * 0.82,
+               r: 0.5 + rng() * 1.3, phase: rng() * Math.PI * 2 });
+}
+// Distant lit windows on the hill at night.
+const farLights = [];
+for (let i = 0; i < 26; i++) {
+  farLights.push({ x: rng(), y: 0.80 + rng() * 0.13, r: 1 + rng() * 1.8 });
+}
+
+function draw() {
+  const t = nowParts();
+  const secFloat = t.s + (t.ms || 0) / 1000;
+  const hourFloat = t.h + t.m / 60 + secFloat / 3600;
+  const dayFrac = clamp(hourFloat / 24, 0, 1);
+  const skyTop = ramp(SKY_TOP, hourFloat);
+  const skyLow = ramp(SKY_LOW, hourFloat);
+  const hill = ramp(HILL, hourFloat);
+  // how dark it is outside: 1 deep night, 0 full day
+  const darkness = clamp(
+    1 - Math.sin(clamp((hourFloat - 5.5) / 14.5, 0, 1) * Math.PI), 0, 1);
+
+  // --- the dark room ------------------------------------------
+  const room = ctx.createRadialGradient(
+    W / 2, H * 0.42, Math.min(W, H) * 0.2,
+    W / 2, H * 0.5, Math.max(W, H) * 0.9);
+  room.addColorStop(0, '#17181e');
+  room.addColorStop(1, '#08090c');
+  ctx.fillStyle = room;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- window geometry ----------------------------------------
+  const mx = clamp(Math.min(W, H) * 0.055, 16, 64);
+  const my = clamp(Math.min(W, H) * 0.05, 14, 56);
+  const frameW = clamp(Math.min(W, H) * 0.045, 16, 34);
+  const sillH = frameW * 1.85;
+  const gx = mx + frameW, gy = my + frameW;
+  const gw = W - (mx + frameW) * 2;
+  const gh = H - my * 2 - frameW - sillH;
+  const minDim = Math.min(gw, gh);
+  const frontX = gx + dayFrac * gw;
+  const cols = W > H ? 3 : 2;
+  const rows = 3;
+
+  // --- beyond the glass ---------------------------------------
+  ctx.save();
+  ctx.beginPath(); ctx.rect(gx, gy, gw, gh); ctx.clip();
+
+  const sky = ctx.createLinearGradient(0, gy, 0, gy + gh);
+  sky.addColorStop(0, css(skyTop, 1));
+  sky.addColorStop(0.72, css(skyLow, 1));
+  sky.addColorStop(1, css(skyLow, 1));
+  ctx.fillStyle = sky;
+  ctx.fillRect(gx, gy, gw, gh);
+
+  // stars, fading with the dark
+  if (darkness > 0.04) {
+    for (const s of stars) {
+      const tw = reduced ? 0.75
+        : 0.55 + 0.45 * Math.sin(secFloat * 1.7 + s.phase);
+      circle(gx + s.x * gw, gy + s.y * gh, s.r);
+      ctx.fillStyle = 'rgba(232,238,252,' +
+        (darkness * 0.8 * tw).toFixed(3) + ')';
+      ctx.fill();
+    }
+  }
+
+  // sun by day, moon by night, both on the same slow arc
+  const sunU = clamp((hourFloat - 6) / 13.5, 0, 1);
+  const moonU = clamp(((hourFloat + 24 - 19.5) % 24) / 10.5, 0, 1);
+  const isMoon = hourFloat < 5.5 || hourFloat > 20;
+  const bodyU = isMoon ? moonU : sunU;
+  const bx = gx + lerp(0.08, 0.92, bodyU) * gw;
+  const by = gy + gh * (0.62 - Math.sin(bodyU * Math.PI) * 0.44);
+  const bodyR = minDim * (isMoon ? 0.042 : 0.052);
+  const glow = ctx.createRadialGradient(bx, by, bodyR * 0.4, bx, by, minDim * 0.42);
+  if (isMoon) {
+    glow.addColorStop(0, 'rgba(214,226,248,0.34)');
+    glow.addColorStop(1, 'rgba(214,226,248,0)');
+  } else {
+    glow.addColorStop(0, 'rgba(255,214,150,0.5)');
+    glow.addColorStop(1, 'rgba(255,214,150,0)');
+  }
+  ctx.fillStyle = glow;
+  ctx.fillRect(gx, gy, gw, gh);
+  circle(bx, by, bodyR);
+  if (isMoon) {
+    ctx.fillStyle = '#e6ecf8';
+  } else {
+    const sunGrad = ctx.createRadialGradient(
+      bx - bodyR * 0.3, by - bodyR * 0.3, bodyR * 0.1, bx, by, bodyR);
+    sunGrad.addColorStop(0, '#fff6dd');
+    sunGrad.addColorStop(0.75, '#ffdf9e');
+    sunGrad.addColorStop(1, '#ffb85e');
+    ctx.fillStyle = sunGrad;
+  }
+  ctx.fill();
+  if (isMoon) {
+    // the moon's shadowed limb
+    circle(bx + bodyR * 0.42, by - bodyR * 0.18, bodyR * 0.88);
+    ctx.fillStyle = css(skyTop, 0.88);
+    ctx.fill();
+  }
+
+  // faint cloud bands, only while there is light to catch them
+  if (darkness < 0.85) {
+    for (let i = 0; i < 6; i++) {
+      const cy2 = gy + gh * (0.14 + i * 0.09);
+      const cx2 = gx + gw * ((i * 0.37 + 0.12) % 1);
+      const cw = gw * (0.34 + (i % 3) * 0.13);
+      const cloud = ctx.createRadialGradient(cx2, cy2, 2, cx2, cy2, cw / 2);
+      const ca = (1 - darkness) * 0.16;
+      cloud.addColorStop(0, 'rgba(255,250,240,' + ca.toFixed(3) + ')');
+      cloud.addColorStop(1, 'rgba(255,250,240,0)');
+      ctx.save();
+      ctx.translate(cx2, cy2);
+      ctx.scale(1, 0.16);
+      ctx.translate(-cx2, -cy2);
+      ctx.fillStyle = cloud;
+      circle(cx2, cy2, cw / 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // two ridges of hills
+  for (let layer = 0; layer < 2; layer++) {
+    const baseY = gy + gh * (layer === 0 ? 0.80 : 0.90);
+    const amp = minDim * (layer === 0 ? 0.075 : 0.055);
+    ctx.beginPath();
+    ctx.moveTo(gx, gy + gh);
+    for (let i = 0; i <= 40; i++) {
+      const u = i / 40;
+      const y = baseY
+        - Math.sin(u * 5.1 + layer * 2.4) * amp
+        - Math.sin(u * 11.7 + layer * 5.0) * amp * 0.4;
+      ctx.lineTo(gx + u * gw, y);
+    }
+    ctx.lineTo(gx + gw, gy + gh);
+    ctx.closePath();
+    const c = layer === 0
+      ? [hill[0] + 16, hill[1] + 18, hill[2] + 22] : hill;
+    ctx.fillStyle = css(c, layer === 0 ? 0.75 : 0.95);
+    ctx.fill();
+  }
+  // far windows lit at night
+  if (darkness > 0.25) {
+    for (const l of farLights) {
+      circle(gx + l.x * gw, gy + l.y * gh, l.r);
+      ctx.fillStyle = 'rgba(255,196,120,' +
+        (darkness * 0.75).toFixed(3) + ')';
+      ctx.fill();
+    }
+  }
+
+  // --- the frost ----------------------------------------------
+  // milky wash behind the front, its edge wavy like real growth
+  const waveAt = y => frontX
+    + Math.sin(y * 0.021 + 1.7) * gw * 0.010
+    + Math.sin(y * 0.0053 + 0.4) * gw * 0.016;
+  const frostPath = new Path2D();
+  frostPath.moveTo(gx - 4, gy - 4);
+  for (let y = gy - 4; y <= gy + gh + 4; y += 14) {
+    frostPath.lineTo(waveAt(y) + gw * 0.012, y);
+  }
+  frostPath.lineTo(gx - 4, gy + gh + 4);
+  frostPath.closePath();
+  if (dayFrac > 0.002) {
+    ctx.beginPath();
+    ctx.moveTo(gx - 4, gy - 4);
+    for (let y = gy - 4; y <= gy + gh + 4; y += 14) {
+      ctx.lineTo(waveAt(y), y);
+    }
+    ctx.lineTo(gx - 4, gy + gh + 4);
+    ctx.closePath();
+    const wash = ctx.createLinearGradient(0, gy, 0, gy + gh);
+    wash.addColorStop(0, 'rgba(216,231,246,0.42)');
+    wash.addColorStop(0.5, 'rgba(205,224,242,0.24)');
+    wash.addColorStop(1, 'rgba(216,231,246,0.40)');
+    ctx.fillStyle = wash;
+    ctx.fill();
+    // the bright growing edge
+    ctx.beginPath();
+    for (let y = gy; y <= gy + gh; y += 14) {
+      const x = waveAt(y);
+      if (y === gy) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(240,248,255,0.4)';
+    ctx.lineWidth = 2;
+    ctx.shadowColor = 'rgba(225,240,255,0.8)';
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // crystals: born at the front, brightest while new, and never
+  // spilling past it into the clear glass
+  ctx.save();
+  ctx.clip(frostPath);
+  ctx.lineCap = 'round';
+  for (const cr of crystals) {
+    const g = clamp((dayFrac - cr.birth) / 0.09, 0, 1);
+    if (g <= 0) continue;
+    const grow = 1 - Math.pow(1 - g, 2);
+    const size = cr.size * minDim * grow;
+    if (size < 2) continue;
+    const age = clamp((dayFrac - cr.birth) / 0.35, 0, 1);
+    const alpha = lerp(0.88, 0.46, age) * clamp(g * 2.2, 0, 1);
+    const px = gx + cr.x * gw, py = gy + cr.y * gh;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(cr.rot);
+    ctx.scale(cr.flip * size, size);
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = cr.tint < 0.5 ? '#eef5fd' : '#dbe9f8';
+    ctx.lineWidth = 1.5 / size;
+    ctx.stroke(cr.variant.stem);
+    ctx.lineWidth = 0.9 / size;
+    ctx.stroke(cr.variant.leaf);
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore(); // unclip frost
+
+  // sparkles running in the frost: the seconds
+  if (!reduced && dayFrac > 0.01) {
+    for (const s of sparkles) {
+      if (s.x > dayFrac) continue;
+      const tw = Math.pow(Math.max(0,
+        Math.sin(secFloat * Math.PI + s.phase)), 10);
+      if (tw < 0.03) continue;
+      const px = gx + s.x * gw, py = gy + s.y * gh;
+      ctx.strokeStyle = 'rgba(255,255,255,' + (tw * 0.9).toFixed(3) + ')';
+      ctx.lineWidth = 1;
+      const r = s.r * (1.5 + tw * 1.7);
+      ctx.beginPath();
+      ctx.moveTo(px - r, py); ctx.lineTo(px + r, py);
+      ctx.moveTo(px, py - r); ctx.lineTo(px, py + r);
+      ctx.stroke();
+      circle(px, py, s.r * 0.7);
+      ctx.fillStyle = 'rgba(255,255,255,' + tw.toFixed(3) + ')';
+      ctx.fill();
+    }
+  }
+
+  // one melt droplet slides down a pane each minute
+  if (dayFrac > 0.03 && dayFrac < 0.985) {
+    const row = t.m % rows;
+    const rowH = gh / rows;
+    const dx = clamp(frontX - gw * 0.035, gx + 14, gx + gw - 14);
+    const u = secFloat / 60;
+    const dy = gy + row * rowH + rowH * (0.08 + 0.84 * u * u);
+    ctx.strokeStyle = 'rgba(238,246,255,0.30)';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(dx, gy + row * rowH + rowH * 0.08);
+    ctx.lineTo(dx, dy);
+    ctx.stroke();
+    const dropGrad = ctx.createRadialGradient(
+      dx - 2, dy - 2, 0.5, dx, dy, 6);
+    dropGrad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    dropGrad.addColorStop(0.55, 'rgba(205,226,246,0.75)');
+    dropGrad.addColorStop(1, 'rgba(160,190,222,0.35)');
+    circle(dx, dy, 4.6);
+    ctx.fillStyle = dropGrad;
+    ctx.fill();
+  }
+
+  // a soft reflection on the clear glass
+  const refl = ctx.createLinearGradient(gx, gy, gx + gw, gy + gh);
+  refl.addColorStop(0.30, 'rgba(255,255,255,0)');
+  refl.addColorStop(0.44, 'rgba(255,255,255,0.055)');
+  refl.addColorStop(0.58, 'rgba(255,255,255,0)');
+  ctx.fillStyle = refl;
+  ctx.fillRect(gx, gy, gw, gh);
+
+  ctx.restore(); // unclip glass
+
+  // --- frame and muntins --------------------------------------
+  const wood = ctx.createLinearGradient(mx, my, mx + W * 0.4, my + H);
+  wood.addColorStop(0, '#332619');
+  wood.addColorStop(0.5, '#241a10');
+  wood.addColorStop(1, '#181008');
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.7)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 10;
+  ctx.beginPath();
+  ctx.rect(mx, my, W - mx * 2, H - my * 2);
+  ctx.rect(gx, gy, gw, gh);
+  ctx.fillStyle = wood;
+  ctx.fill('evenodd');
+  ctx.restore();
+  // inner bevel catching the light
+  ctx.strokeStyle = 'rgba(244,220,180,0.20)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(gx - 0.5, gy - 0.5, gw + 1, gh + 1);
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+  ctx.strokeRect(mx + 0.5, my + 0.5, W - mx * 2 - 1, H - my * 2 - 1);
+
+  const barW = clamp(minDim * 0.022, 8, 16);
+  ctx.fillStyle = wood;
+  for (let i = 1; i < cols; i++) {
+    const x = gx + (gw / cols) * i - barW / 2;
+    ctx.fillRect(x, gy, barW, gh);
+    ctx.fillStyle = 'rgba(244,220,180,0.13)';
+    ctx.fillRect(x, gy, 1, gh);
+    ctx.fillStyle = wood;
+  }
+  for (let i = 1; i < rows; i++) {
+    const y = gy + (gh / rows) * i - barW / 2;
+    ctx.fillRect(gx, y, gw, barW);
+    ctx.fillStyle = 'rgba(244,220,180,0.13)';
+    ctx.fillRect(gx, y, gw, 1);
+    ctx.fillStyle = wood;
+  }
+
+  // brass latch on the right-hand muntin
+  const latchX = gx + gw + frameW * 0.5, latchY = gy + gh * 0.52;
+  circle(latchX, latchY, Math.max(4, minDim * 0.011));
+  const brass = ctx.createRadialGradient(
+    latchX - 2, latchY - 2, 0.5, latchX, latchY, minDim * 0.014);
+  brass.addColorStop(0, '#ecd9a8');
+  brass.addColorStop(1, '#8a6f3c');
+  ctx.fillStyle = brass;
+  ctx.fill();
+  ctx.strokeStyle = '#a8894e';
+  ctx.lineWidth = Math.max(2.5, minDim * 0.006);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(latchX, latchY);
+  ctx.lineTo(latchX - minDim * 0.045, latchY + minDim * 0.02);
+  ctx.stroke();
+
+  // --- sill, with the hour ticks etched along it --------------
+  const sillY = gy + gh;
+  const sillGrad = ctx.createLinearGradient(0, sillY, 0, sillY + sillH);
+  sillGrad.addColorStop(0, '#3a2c1c');
+  sillGrad.addColorStop(0.18, '#2a1f13');
+  sillGrad.addColorStop(1, '#150e07');
+  ctx.fillStyle = sillGrad;
+  ctx.fillRect(mx - frameW * 0.35, sillY, W - mx * 2 + frameW * 0.7, sillH);
+  ctx.fillStyle = 'rgba(244,220,180,0.16)';
+  ctx.fillRect(mx - frameW * 0.35, sillY, W - mx * 2 + frameW * 0.7, 1);
+
+  const tickTop = sillY + sillH * 0.30;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.font = Math.max(9, Math.min(12, sillH * 0.26)) +
+    'px Georgia, serif';
+  for (let i = 0; i <= 24; i++) {
+    const x = gx + (i / 24) * gw;
+    const major = i % 6 === 0;
+    const passed = i <= hourFloat;
+    ctx.strokeStyle = passed
+      ? 'rgba(238,244,252,0.75)' : 'rgba(238,244,252,0.28)';
+    ctx.lineWidth = major ? 1.6 : 1;
+    ctx.beginPath();
+    ctx.moveTo(x, tickTop);
+    ctx.lineTo(x, tickTop + sillH * (major ? 0.30 : 0.18));
+    ctx.stroke();
+    if (major) {
+      ctx.fillStyle = passed
+        ? 'rgba(238,244,252,0.72)' : 'rgba(238,244,252,0.38)';
+      ctx.fillText(String(i), x, tickTop + sillH * 0.36);
+    }
+  }
+  // the front's marker on the sill: now, exactly
+  ctx.beginPath();
+  ctx.moveTo(frontX, sillY + sillH * 0.10);
+  ctx.lineTo(frontX - 4.5, sillY + sillH * 0.02);
+  ctx.lineTo(frontX + 4.5, sillY + sillH * 0.02);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,214,150,0.95)';
+  ctx.fill();
+
+  // --- readout --------------------------------------------------
+  const pad = n => (n < 10 ? '0' : '') + n;
+  clockEl.innerHTML =
+    pad(t.h) + ':' + pad(t.m) + ':' + pad(t.s) +
+    '<small>frost to ' + pad(t.h) + ' &middot; ' +
+    Math.round((1 - dayFrac) * 100) + '% clear glass</small>';
+}
+
+// Tap cycles: corner only -> corner + readout -> clean -> corner only.
+let mode = 0;
+let hintTimer = setTimeout(() => { hintEl.style.opacity = '0'; }, 6000);
+function applyMode() {
+  document.body.classList.toggle('clean', mode === 2);
+  clockEl.classList.toggle('show', mode === 1);
+  if (mode !== 0) {
+    hintEl.style.opacity = '0';
+    clearTimeout(hintTimer);
+  }
+}
+window.addEventListener('pointerdown', () => {
+  mode = (mode + 1) % 3;
+  applyMode();
+});
+applyMode();
+
+function frame() {
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

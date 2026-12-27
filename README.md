@@ -29,4 +29,6 @@ Live: https://builtbysai.com/timepieces/
 
 - **Vinyl** (`vinyl/`) — the day as one side of a long-playing record: twenty-four tracks, one for each hour — the needle drops at the outer groove at midnight and travels inward all day, the track it is playing is the hour and how far across that track it has travelled is the minutes; the grooves already played catch the light warmer, the label turns once a minute with a marker on its rim for the seconds, and its colour follows the day from indigo to amber to burnt orange; at midnight the record is flipped.
 
+- **Frost** (`frost/`) — the day as frost creeping across a window pane: at midnight the glass is clear, and through the day a front of frost ferns grows in from the left, crystal by crystal — where the front has reached against the hour ticks etched along the sill is the hour, how far it has crept toward the next tick is the minutes; the sky beyond the glass keeps the day's colours from indigo to dawn rose to noon blue to dusk amber, sparkles run in the frost and one melt droplet slides down a pane each minute for the seconds, and by 23:59 the pane is white edge to edge.
+
 All client-side, no dependencies.
